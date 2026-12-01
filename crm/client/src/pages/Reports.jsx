@@ -866,73 +866,126 @@ function OverdueList({ user, campaign, startPaused = false, onClose }) {
 /* Everything else each person did, from the activity log, counted by
  * records (an import of 30 contacts = 30). Each number opens the activity
  * log filtered to that person and kind of record. */
-const OTHER_WORK = [
-  ['contactsCreated', 'Contacts created', 'Added one by one (not imported)', 'Contact'],
-  ['imported', 'Imported', 'Contacts created or updated by an import', 'Contact'],
-  ['contactsEdited', 'Edited', 'Contact details changed (name, title, tags, company…)', 'Contact'],
-  ['statusChanged', 'Status changed', 'Status, email status, DNC or lost reason changed', 'Contact'],
-  ['reassigned', 'Reassigned', 'Contacts given a new owner', 'Contact'],
-  ['addedToCampaign', 'Added to campaign', 'Contacts put into a campaign (incl. at import)', 'Enrollment'],
-  ['movedRemoved', 'Moved / removed', 'Contacts moved to another campaign or taken out of one', 'Enrollment'],
-  ['notes', 'Notes & replies', 'Notes and replies logged on contacts', ''],
-  ['dealsQuotes', 'Deals & quotes', 'Deals and quotes created or changed', 'Deal'],
-  ['other', 'Other', 'Companies, campaigns, emails, settings and everything else', ''],
+/* Other work columns: [key, label, tooltip, Activity-log model, kind]
+ * kind 'total' = bold total of the group that follows; 'part' = part of it;
+ * a number in a part (and in Assigned to / Reassigned from) opens the list
+ * of what it was made of. */
+const OTHER_WORK_GROUPS = [
+  { title: '', cols: [
+    ['contactsCreated', 'Contacts created', 'Added one by one (not imported)', 'Contact', 'log'],
+    ['imported', 'Imported', 'Contacts created or updated by an import', 'Contact', 'log'],
+    ['addedToCampaign', 'Added to campaign', 'Contacts put into a campaign (incl. at import)', 'Enrollment', 'log'],
+    ['movedRemoved', 'Moved / removed', 'Contacts moved to another campaign or taken out of one', 'Enrollment', 'log'],
+  ] },
+  { title: 'Edited', cols: [
+    ['contactsEdited', 'Edited', 'Contacts whose details this person changed (each contact once)', 'Contact', 'total'],
+    ['edit_nameTitle', 'Name / title', 'First name, last name, title', 'Contact', 'part'],
+    ['edit_emailPhone', 'Email / phone', 'Email, phone, mobile', 'Contact', 'part'],
+    ['edit_company', 'Company', 'Company or company name', 'Contact', 'part'],
+    ['edit_linkedin', 'LinkedIn', 'LinkedIn URL', 'Contact', 'part'],
+    ['edit_custom', 'Custom fields', 'Any custom field', 'Contact', 'part'],
+    ['edit_other', 'Other', 'Tags, location, timezone, source, notes…', 'Contact', 'part'],
+  ] },
+  { title: 'Status changed', cols: [
+    ['statusChanged', 'Status changed', 'Contacts whose status this person changed (each contact once)', 'Contact', 'total'],
+    ['status_contact', 'Contact status', 'New, Contacted, Replied, Meeting booked…', 'Contact', 'part'],
+    ['status_email', 'Email status', 'Valid, Bounced, Unsubscribed', 'Contact', 'part'],
+    ['status_dnc', 'DNC', 'DNC status or Do not contact', 'Contact', 'part'],
+    ['status_lostNurture', 'Lost / nurture', 'Lost reason, Nurture, check-back date', 'Contact', 'part'],
+  ] },
+  { title: 'Reassigned', hint: 'not in Total', cols: [
+    ['assignedTo', 'Assigned to', 'Contacts that became this person’s (whoever did it). Click to see from whom.', 'Contact', 'part'],
+    ['reassignedFrom', 'Reassigned from', 'Contacts taken off this person and given to someone else (whoever did it). Click to see to whom.', 'Contact', 'part'],
+  ] },
 ]
+const OW_COLS = OTHER_WORK_GROUPS.flatMap((g) => g.cols.map((c, i) => ({ key: c[0], label: c[1], tip: c[2], model: c[3], kind: c[4], start: i === 0 && !!g.title })))
 
 function OtherWork({ data, from }) {
+  const [open, setOpen] = useState(null)
   if (!data) return null
   const rows = data.rows || []
   const sinceDays = Math.ceil((Date.now() - new Date(from).getTime()) / 86400000)
   const days = [1, 7, 30, 90].find((d) => d >= sinceDays) || ''
   const logLink = (user, model, q) => `/activity-log?${new URLSearchParams({ user, model, q: q || '', days: String(days) })}`
-  const sum = (k) => rows.reduce((t, r) => t + r[k], 0)
+  const sum = (k) => rows.reduce((t, r) => t + (r[k] || 0), 0)
+  const cls = (c, extra = '') => `right${c.start ? ' group-start' : ''}${c.kind === 'total' ? ' col-total' : c.kind === 'part' ? ' col-part' : ''}${extra}`
+  const value = (r, c) => {
+    const n = r[c.key] || 0
+    if (!n) return <span className="faint">0</span>
+    if (c.kind === 'part' && r.details?.[c.key]?.length) {
+      return <button className="link-button" onClick={() => setOpen({ row: r, col: c })}>{num(n)}</button>
+    }
+    return <Link to={logLink(r.user, c.model, c.key === 'imported' ? 'Imported' : '')}>{num(n)}</Link>
+  }
   return (
     <div className="card">
       <div className="card-head">
         <h2>Other work</h2>
         <span className="small faint">
-          From the Activity log · counted by records (an import of 30 = 30) · click a number to see the entries
-          {data.campaignFiltered && ' · campaign filter: only work on that campaign\u2019s contacts (Deals and Other not split by campaign)'}
+          From the Activity log · counted by contacts (an import of 30 = 30) · click a number to see what it was
+          {data.campaignFiltered && ' · campaign filter: only work on that campaign’s contacts'}
         </span>
       </div>
       {rows.length === 0 ? (
         <div className="card-body small faint">Nothing else was done in this period.</div>
       ) : (
         <div className="table-wrap">
-          <table className="data">
+          <table className="data reps-table">
             <thead>
+              <tr className="th-group">
+                <th className="rep-col" />
+                {OTHER_WORK_GROUPS.map((g) => (
+                  <th key={g.title || 'first'} colSpan={g.cols.length} className={`center${g.title ? ' group-start' : ''}`}>
+                    {g.title}{g.hint && <span className="faint" style={{ fontWeight: 400 }}> · {g.hint}</span>}
+                  </th>
+                ))}
+                <th className="group-start" />
+              </tr>
               <tr>
-                <th style={{ minWidth: 180 }}>Rep</th>
-                {OTHER_WORK.map(([k, label, tip]) => <th key={k} className="right" title={tip}>{label}</th>)}
-                <th className="right th-start">Total</th>
+                <th className="rep-col" style={{ minWidth: 170 }}>Rep</th>
+                {OW_COLS.map((c) => <th key={c.key} className={cls(c)} title={c.tip}>{c.label}</th>)}
+                <th className="right group-start col-total" title="Created + Imported + Added to campaign + Moved/removed + Edited + Status changed">Total</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.user}>
-                  <td className="strong">{r.name}</td>
-                  {OTHER_WORK.map(([k, , , model]) => (
-                    <td key={k} className="right">
-                      {r[k] && !(data.campaignFiltered && (k === 'dealsQuotes' || k === 'other'))
-                        ? <Link to={logLink(r.user, model, k === 'notes' ? 'note' : k === 'imported' ? 'Imported' : '')}>{num(r[k])}</Link>
-                        : data.campaignFiltered && (k === 'dealsQuotes' || k === 'other') ? <span className="faint">—</span> : <span className="faint">0</span>}
-                    </td>
-                  ))}
-                  <td className="right strong td-start">{num(r.total)}</td>
+                  <td className="strong rep-col">{r.name}</td>
+                  {OW_COLS.map((c) => <td key={c.key} className={cls(c)}>{value(r, c)}</td>)}
+                  <td className="right strong group-start col-total">{num(r.total)}</td>
                 </tr>
               ))}
             </tbody>
             {rows.length > 1 && (
               <tfoot>
                 <tr>
-                  <td>Team total</td>
-                  {OTHER_WORK.map(([k]) => <td key={k} className="right">{num(sum(k))}</td>)}
-                  <td className="right td-start">{num(sum('total'))}</td>
+                  <td className="rep-col">Team total</td>
+                  {OW_COLS.map((c) => <td key={c.key} className={cls(c)}>{num(sum(c.key))}</td>)}
+                  <td className="right group-start col-total">{num(sum('total'))}</td>
                 </tr>
               </tfoot>
             )}
           </table>
         </div>
+      )}
+      {open && (
+        <Modal title={`${open.row.name} · ${open.col.label}`} onClose={() => setOpen(null)}>
+          <div className="small faint" style={{ marginBottom: 10 }}>
+            {open.col.key === 'assignedTo' ? 'Contacts that became theirs, by previous owner.'
+              : open.col.key === 'reassignedFrom' ? 'Contacts taken off them, by new owner.'
+                : 'Each change made in this period (one contact can have more than one).'}
+          </div>
+          <table className="data">
+            <tbody>
+              {(open.row.details[open.col.key] || []).map((l) => (
+                <tr key={l.label}><td>{l.label}</td><td className="right strong">{num(l.n)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          <div style={{ marginTop: 12 }}>
+            <Link className="small" to={logLink(open.row.user, open.col.model, '')}>Open the Activity log for {open.row.name} →</Link>
+          </div>
+        </Modal>
       )}
     </div>
   )
