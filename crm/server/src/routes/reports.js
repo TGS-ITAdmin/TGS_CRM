@@ -1,5 +1,6 @@
 const express = require('express')
-const { roleStatus } = require('../lib/lifecycle')
+const { roleStatus, statusList } = require('../lib/lifecycle')
+const { findOutcome } = require('../lib/outcomes')
 
 /* Status values that mean "meeting booked" in the timeline: the current one,
  * plus the original key so older history still counts. */
@@ -215,106 +216,255 @@ router.get('/funnel', async (req, res) => {
 })
 
 /* ==================================================================== */
-/* 2. Channel comparison — LinkedIn vs email vs cold call                */
+/* 2. Channels — totals per channel, each broken down by its statuses    */
 /* ==================================================================== */
+/* One card per channel (plus an "All channels" card and Lead scraping).
+ * Every total comes with the statuses that make it up:
+ *   Touches          → the result recorded on each touch (call result,
+ *                      LinkedIn outcome, email sent); for email, failures and
+ *                      bounces are listed under it but not counted as touches
+ *   Contacts touched → their status right now
+ *   Responses        → the kind of reply. Calls count any conversation
+ *                      (Connected, Callback, Meeting booked, Not interested,
+ *                      Not now); auto-replies and bounces are listed, not counted
+ *   Open work        → tasks / emails waiting now: due today, overdue,
+ *                      upcoming, and on paused campaigns
+ *   Skipped steps    → why the step produced no task or email
+ * Read-only: nothing here changes any record. */
+const CALL_LABEL = new Map(CALL_OUTCOMES.map((o) => [o.value, o.label]))
+const CALL_CONVERSATION = new Set(['connected', 'callback_requested', 'meeting_booked', 'not_interested', 'not_now'])
+const CALL_POSITIVE = new Set(['connected', 'callback_requested', 'meeting_booked'])
+const NOT_A_RESPONSE = new Set(['out_of_office', 'bounced', 'invite_accepted', 'no_response'])
+const POSITIVE_REPLY = new Set(['positive', 'replied_positive', ...CALL_POSITIVE])
+const OUTREACH = ['linkedin', 'email', 'call']
+
+function outcomeLabel(channel, key) {
+  if (!key) return null
+  if (channel === 'call' && CALL_LABEL.has(key)) return CALL_LABEL.get(key)
+  return findOutcome(channel, key)?.label || key
+}
+
+/* Adds n to the line `key` of a breakdown kept as a Map. */
+function bump(map, key, label, n, extra = {}) {
+  const cur = map.get(key) || { key, label, n: 0, ...extra }
+  cur.n += n
+  map.set(key, cur)
+}
+const lines = (map) => [...map.values()].filter((l) => l.n > 0).sort((a, b) => (a.order ?? 50) - (b.order ?? 50) || b.n - a.n)
+
 router.get('/channels', async (req, res) => {
   const { from, to } = range(req)
   const contactIds = await visibleContactIds(req)
-  const campaignFilter = req.query.campaign ? { campaign: oid(req.query.campaign) } : {}
+  const campaignId = /^[0-9a-f]{24}$/i.test(String(req.query.campaign || '')) ? oid(req.query.campaign) : null
+  const campaignFilter = campaignId ? { campaign: campaignId } : {}
+  const inRange = withContactScope({ createdAt: { $gte: from, $lte: to }, ...campaignFilter }, contactIds)
+  const pct = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : null)
 
-  const baseMatch = withContactScope(
-    { createdAt: { $gte: from, $lte: to }, ...campaignFilter },
-    contactIds
-  )
-
-  const touches = await Activity.aggregate([
-    { $match: { ...baseMatch, type: { $in: TOUCH_TYPES } } },
-    {
-      $group: {
-        _id: '$channel',
-        touches: { $sum: 1 },
-        contacts: { $addToSet: '$contact' },
-        positiveCalls: {
-          $sum: { $cond: [{ $in: ['$outcome', [...POSITIVE_CALL]] }, 1, 0] },
-        },
-      },
-    },
-    { $project: { touches: 1, positiveCalls: 1, contactsTouched: { $size: '$contacts' } } },
+  /* ---- Everything logged in range, counted by kind and result ---- */
+  const grouped = await Activity.aggregate([
+    { $match: { ...inRange, type: { $in: [...TOUCH_TYPES, 'reply_logged', 'email_failed', 'email_suppressed', 'lead_scraped'] } } },
+    { $group: { _id: { type: '$type', channel: '$channel', outcome: '$outcome', replyType: '$meta.replyType' }, n: { $sum: 1 } } },
   ])
 
-  const replies = await Activity.aggregate([
-    { $match: { ...baseMatch, type: 'reply_logged' } },
-    { $group: { _id: '$channel', replies: { $sum: 1 }, contacts: { $addToSet: '$contact' } } },
-    { $project: { replies: 1, contactsReplied: { $size: '$contacts' } } },
-  ])
-  const repliesBy = new Map(replies.map((r) => [r._id || '', r]))
+  const card = () => ({
+    touches: new Map(), notTouches: new Map(), responses: new Map(), notResponses: new Map(),
+    touchN: 0, responseN: 0, positiveN: 0,
+  })
+  const cards = Object.fromEntries([...OUTREACH, 'scrape'].map((c) => [c, card()]))
 
-  const failures = await Activity.aggregate([
-    { $match: { ...baseMatch, type: { $in: ['email_failed', 'email_suppressed'] } } },
-    { $group: { _id: '$type', n: { $sum: 1 } } },
-  ])
+  for (const { _id: g, n } of grouped) {
+    const ch = g.type === 'email_sent' || g.type === 'email_failed' || g.type === 'email_suppressed' ? 'email'
+      : g.type === 'lead_scraped' ? 'scrape' : g.channel
+    const c = cards[ch]
+    if (!c) continue
+    if (g.type === 'email_sent') { bump(c.touches, 'sent', 'Sent', n, { order: 0 }); c.touchN += n; continue }
+    if (g.type === 'email_failed') { bump(c.notTouches, 'failed', 'Failed to send', n); continue }
+    if (g.type === 'email_suppressed') { bump(c.notTouches, 'blocked', 'Blocked (do not email)', n); continue }
+    if (g.type === 'lead_scraped') {
+      const order = { found: 0, partly_found: 1, not_found: 2 }[g.outcome] ?? 3
+      bump(c.touches, g.outcome || 'none', outcomeLabel('scrape', g.outcome) || 'No result recorded', n, { order })
+      c.touchN += n
+      continue
+    }
+    if (g.type === 'call_logged' || g.type === 'linkedin_action') {
+      const label = outcomeLabel(ch, g.outcome)
+        || (ch === 'linkedin' ? 'Done, no outcome recorded' : 'No result recorded')
+      bump(c.touches, g.outcome || 'none', label, n, { order: g.outcome ? 10 : 90 })
+      c.touchN += n
+      /* A call conversation, or a LinkedIn reply recorded on the task,
+         is a response as well as a touch. */
+      const isResponse = ch === 'call' ? CALL_CONVERSATION.has(g.outcome) : /^replied_/.test(g.outcome || '')
+      if (isResponse) {
+        bump(c.responses, g.outcome, label, n, { positive: POSITIVE_REPLY.has(g.outcome) })
+        c.responseN += n
+        if (POSITIVE_REPLY.has(g.outcome)) c.positiveN += n
+      }
+      continue
+    }
+    if (g.type === 'reply_logged') {
+      const key = g.replyType || ''
+      const label = outcomeLabel(ch, key) || 'Reply (type not recorded)'
+      if (NOT_A_RESPONSE.has(key)) {
+        // Bounces belong with email results; auto-replies are not a person answering.
+        if (key === 'bounced') bump(c.notTouches, 'bounced', 'Bounced', n)
+        else bump(c.notResponses, key, label, n)
+        continue
+      }
+      bump(c.responses, key || 'unknown', label, n, { positive: POSITIVE_REPLY.has(key) })
+      c.responseN += n
+      if (POSITIVE_REPLY.has(key)) c.positiveN += n
+    }
+  }
 
-  /* Meetings are attributed last-touch: find every move into meeting_booked,
-   * then look at the most recent touch on that contact beforehand. Bounded by
-   * the number of meetings, which is always small. */
+  /* ---- Contacts touched, by their status now ---- */
+  const statuses = await statusList()
+  const statusOrder = new Map(statuses.map((s, i) => [s.value, i]))
+  const statusMeta = new Map(statuses.map((s) => [s.value, s]))
+  async function byStatus(ids) {
+    if (!ids.length) return []
+    const rows = await Contact.aggregate([
+      { $match: { _id: { $in: ids } } },
+      { $group: { _id: '$status', n: { $sum: 1 } } },
+    ])
+    return rows.map((r) => ({
+      key: r._id || 'none',
+      label: statusMeta.get(r._id)?.label || r._id || 'No status',
+      color: statusMeta.get(r._id)?.color || '#64748b',
+      n: r.n,
+      order: statusOrder.has(r._id) ? statusOrder.get(r._id) : 99,
+    })).sort((a, b) => a.order - b.order || b.n - a.n)
+  }
+  const touchedIds = {}
+  for (const ch of OUTREACH) {
+    touchedIds[ch] = await Activity.distinct('contact', { ...inRange, type: { $in: TOUCH_TYPES }, channel: ch })
+  }
+  touchedIds.scrape = await Activity.distinct('contact', { ...inRange, type: 'lead_scraped' })
+  const allIds = [...new Map(OUTREACH.flatMap((ch) => touchedIds[ch]).map((id) => [String(id), id])).values()]
+
+  /* ---- Meetings: last touch before the booking gets the credit ---- */
   const bookings = await Activity.find({
     ...withContactScope({ createdAt: { $gte: from, $lte: to } }, contactIds),
     type: { $in: ['status_change', 'call_logged'] },
     $or: [{ 'meta.to': { $in: await meetingStatuses() } }, { outcome: 'meeting_booked' }],
-  })
-    .select('contact createdAt channel outcome')
-    .lean()
-
+  }).select('contact createdAt channel outcome').sort({ createdAt: 1 }).lean()
   const meetingsBy = { linkedin: 0, email: 0, call: 0, unattributed: 0 }
   const seenContact = new Set()
   for (const b of bookings) {
     const key = String(b.contact)
     if (seenContact.has(key)) continue
     seenContact.add(key)
-    if (b.outcome === 'meeting_booked' && b.channel) {
-      meetingsBy[b.channel] = (meetingsBy[b.channel] || 0) + 1
-      continue
-    }
-    const lastTouch = await Activity.findOne({
-      contact: b.contact,
-      type: { $in: TOUCH_TYPES },
-      createdAt: { $lte: b.createdAt },
-    })
-      .sort({ createdAt: -1 })
-      .select('channel')
-      .lean()
-    if (lastTouch && lastTouch.channel) meetingsBy[lastTouch.channel] += 1
+    if (b.outcome === 'meeting_booked' && b.channel) { meetingsBy[b.channel] = (meetingsBy[b.channel] || 0) + 1; continue }
+    const lastTouch = await Activity.findOne({ contact: b.contact, type: { $in: TOUCH_TYPES }, createdAt: { $lte: b.createdAt } })
+      .sort({ createdAt: -1 }).select('channel').lean()
+    if (lastTouch?.channel && meetingsBy[lastTouch.channel] !== undefined) meetingsBy[lastTouch.channel] += 1
     else meetingsBy.unattributed += 1
   }
 
-  const pct = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : null)
+  /* ---- Open work right now (not limited to the date range) ----
+     Same "overdue" as My Day: due before today began in the viewer's
+     timezone. Work on paused campaigns is listed on its own line. */
+  const dayStart = startOfDay(req.user.timezone || 'UTC')
+  const dayEnd = startOfDay(req.user.timezone || 'UTC', 1)
+  const pausedIds = await Campaign.find({ active: false }).distinct('_id')
+  const pausedSet = new Set(pausedIds.map(String))
+  const openMatch = withContactScope({ ...campaignFilter }, contactIds)
+  const [openTasks, openEmails] = await Promise.all([
+    Task.find({ ...openMatch, status: 'pending', channel: { $in: [...OUTREACH, 'scrape'] } })
+      .select('channel dueAt campaign assignedTo assignRole').lean(),
+    OutboxMessage.find({ ...openMatch, status: 'queued' }).select('dueAt campaign assignedTo assignRole').lean(),
+  ])
+  const openWork = Object.fromEntries([...OUTREACH, 'scrape'].map((c) => [c, new Map()]))
+  const unclaimed = Object.fromEntries([...OUTREACH, 'scrape'].map((c) => [c, 0]))
+  const place = (ch, w, what) => {
+    const m = openWork[ch]
+    if (!m) return
+    const due = w.dueAt ? new Date(w.dueAt) : new Date(0)
+    if (w.campaign && pausedSet.has(String(w.campaign))) bump(m, 'paused', 'On paused campaigns', 1, { order: 3, tone: 'faint' })
+    else if (due < dayStart) bump(m, 'overdue', `Overdue ${what}`, 1, { order: 0, tone: 'bad' })
+    else if (due < dayEnd) bump(m, 'today', `Due today`, 1, { order: 1 })
+    else bump(m, 'upcoming', 'Upcoming', 1, { order: 2, tone: 'faint' })
+    if (!w.assignedTo && w.assignRole) unclaimed[ch]++
+  }
+  for (const t of openTasks) place(t.channel, t, '')
+  for (const m of openEmails) place('email', m, '')
+  for (const m of Object.values(openWork)) for (const l of m.values()) l.label = l.label.trim()
 
-  const rows = ['linkedin', 'email', 'call'].map((channel) => {
-    const t = touches.find((x) => x._id === channel) || {
-      touches: 0, contactsTouched: 0, positiveCalls: 0,
-    }
-    const r = repliesBy.get(channel) || { replies: 0, contactsReplied: 0 }
-    // A cold call has no "reply" — a positive disposition is the equivalent.
-    const responses = channel === 'call' ? t.positiveCalls : r.replies
-    return {
-      channel,
-      touches: t.touches,
-      contactsTouched: t.contactsTouched,
-      responses,
-      responseRate: pct(responses, t.touches),
-      meetings: meetingsBy[channel] || 0,
-      meetingRate: pct(meetingsBy[channel] || 0, t.contactsTouched),
-      touchesPerMeeting: meetingsBy[channel] ? Math.round((t.touches / meetingsBy[channel]) * 10) / 10 : null,
-    }
-  })
+  /* ---- Steps skipped in range, by reason ---- */
+  const skips = await Activity.find({ ...inRange, type: 'step_skipped' }).select('channel body user').limit(20000).lean()
+  const skipped = Object.fromEntries([...OUTREACH, 'scrape', 'all'].map((c) => [c, new Map()]))
+  for (const s of skips) {
+    const r = skipReason(s)
+    const label = r.label.replace(/ \(.*\)$/, '')
+    if (skipped[s.channel]) bump(skipped[s.channel], r.group, label, 1)
+    if (OUTREACH.includes(s.channel)) bump(skipped.all, r.group, label, 1)
+  }
+
+  const total = (m) => [...m.values()].reduce((a, l) => a + l.n, 0)
+  const CH_LABEL = { linkedin: 'LinkedIn', email: 'Email', call: 'Call' }
+
+  const rows = []
+  for (const ch of OUTREACH) {
+    const c = cards[ch]
+    const meetings = meetingsBy[ch] || 0
+    rows.push({
+      channel: ch,
+      touches: { n: c.touchN, lines: lines(c.touches), notCounted: lines(c.notTouches) },
+      contacts: { n: touchedIds[ch].length, lines: await byStatus(touchedIds[ch]) },
+      responses: { n: c.responseN, positive: c.positiveN, lines: lines(c.responses), notCounted: lines(c.notResponses) },
+      meetings,
+      responseRate: pct(c.responseN, c.touchN),
+      meetingRate: pct(meetings, touchedIds[ch].length),
+      touchesPerMeeting: meetings ? Math.round((c.touchN / meetings) * 10) / 10 : null,
+      openWork: { n: total(openWork[ch]), unclaimed: unclaimed[ch], lines: lines(openWork[ch]) },
+      skipped: { n: total(skipped[ch]), lines: lines(skipped[ch]) },
+    })
+  }
+
+  // All channels = LinkedIn + Email + Call (lead scraping is not a touch).
+  const sumOf = (fn) => rows.reduce((a, r) => a + fn(r), 0)
+  const perChannel = (fn, extra = {}) => rows.map((r, i) => ({ key: r.channel, label: CH_LABEL[r.channel], n: fn(r), order: i, ...extra })).filter((l) => l.n > 0)
+  const allTouches = sumOf((r) => r.touches.n)
+  const allResponses = sumOf((r) => r.responses.n)
+  const allMeetings = sumOf((r) => r.meetings) + meetingsBy.unattributed
+  const allOpen = new Map()
+  for (const ch of OUTREACH) for (const l of openWork[ch].values()) bump(allOpen, l.key, l.label, l.n, { order: l.order, tone: l.tone })
+  const all = {
+    channel: 'all',
+    touches: { n: allTouches, lines: perChannel((r) => r.touches.n), notCounted: [] },
+    contacts: { n: allIds.length, lines: await byStatus(allIds) },
+    responses: {
+      n: allResponses, positive: sumOf((r) => r.responses.positive),
+      lines: perChannel((r) => r.responses.n), notCounted: [],
+    },
+    meetings: allMeetings,
+    meetingLines: [
+      ...perChannel((r) => r.meetings),
+      ...(meetingsBy.unattributed ? [{ key: 'unattributed', label: 'No touch before it', n: meetingsBy.unattributed, order: 9 }] : []),
+    ],
+    responseRate: pct(allResponses, allTouches),
+    meetingRate: pct(allMeetings, allIds.length),
+    touchesPerMeeting: allMeetings ? Math.round((allTouches / allMeetings) * 10) / 10 : null,
+    openWork: { n: total(allOpen), unclaimed: OUTREACH.reduce((a, ch) => a + unclaimed[ch], 0), lines: lines(allOpen) },
+    skipped: { n: total(skipped.all), lines: lines(skipped.all) },
+  }
+
+  const sc = cards.scrape
+  const scrape = {
+    channel: 'scrape',
+    done: { n: sc.touchN, lines: lines(sc.touches) },
+    contacts: { n: touchedIds.scrape.length, lines: await byStatus(touchedIds.scrape) },
+    openWork: { n: total(openWork.scrape), unclaimed: unclaimed.scrape, lines: lines(openWork.scrape) },
+    skipped: { n: total(skipped.scrape), lines: lines(skipped.scrape) },
+  }
 
   res.json({
     range: { from, to },
+    all,
     rows,
+    scrape,
     unattributedMeetings: meetingsBy.unattributed,
-    emailIssues: Object.fromEntries(failures.map((f) => [f._id, f.n])),
     note:
-      'Calls count a Connected / Callback / Meeting disposition as a response; LinkedIn and email count a logged reply. Meetings are attributed to the last touch before the booking.',
+      'Calls count any conversation as a response (Connected, Callback requested, Meeting booked, Not interested, Not now); LinkedIn and email count a reply from a person. Meetings go to the last touch before the booking. Open work is what is waiting right now.',
   })
 })
 

@@ -374,12 +374,13 @@ function FunnelReport({ data, campaign }) {
 
 function ChannelsReport({ data }) {
   if (!data) return null
-  const anyData = data.rows.some((r) => r.touches > 0)
+  if (!data.all) return null
+  const anyData = data.all.touches.n > 0 || data.scrape.done.n > 0 || data.all.openWork.n > 0 || data.all.skipped.n > 0
   if (!anyData) {
     return (
       <div className="card">
-        <Empty icon="⇄" title="No touches logged in this range">
-          Complete some tasks and send some emails — this report compares what each channel actually returns.
+        <Empty icon="⇄" title="Nothing logged in this range">
+          Complete some tasks and send some emails — this report shows what each channel did and what is still waiting.
         </Empty>
       </div>
     )
@@ -400,28 +401,10 @@ function ChannelsReport({ data }) {
         </div>
       )}
 
-      <div className="grid grid-3">
-        {data.rows.map((r) => (
-          <div className="card" key={r.channel}>
-            <div className="card-head">
-              <Channel value={r.channel} />
-              <div className="spacer" />
-              <span className="small faint">{num(r.touches)} touches</span>
-            </div>
-            <div className="card-body">
-              <div className="stat-label">Meetings booked</div>
-              <div className="stat-value" style={{ color: CHANNEL_COLOR[r.channel] }}>{num(r.meetings)}</div>
-              <div className="divider" style={{ margin: '12px 0' }} />
-              <div className="col" style={{ gap: 6 }}>
-                <div className="row small"><span style={{ flex: 1 }} className="faint">Contacts touched</span><span className="strong">{num(r.contactsTouched)}</span></div>
-                <div className="row small"><span style={{ flex: 1 }} className="faint">Responses</span><span className="strong">{num(r.responses)}</span></div>
-                <div className="row small"><span style={{ flex: 1 }} className="faint">Response rate</span><span className="strong">{pct(r.responseRate)}</span></div>
-                <div className="row small"><span style={{ flex: 1 }} className="faint">Meeting rate</span><span className="strong">{pct(r.meetingRate)}</span></div>
-                <div className="row small"><span style={{ flex: 1 }} className="faint">Touches per meeting</span><span className="strong">{r.touchesPerMeeting ?? '—'}</span></div>
-              </div>
-            </div>
-          </div>
-        ))}
+      <div className="channel-cards">
+        <ChannelCard r={data.all} title="All channels" sub="LinkedIn + Email + Call" />
+        {data.rows.map((r) => <ChannelCard key={r.channel} r={r} />)}
+        <ScrapeCard r={data.scrape} />
       </div>
 
       <div className="card">
@@ -431,7 +414,7 @@ function ChannelsReport({ data }) {
             labelKey="label"
             rows={data.rows.map((r) => ({
               label: r.channel === 'call' ? 'Cold call' : r.channel === 'email' ? 'Email' : 'LinkedIn',
-              touches: r.touches, responses: r.responses, meetings: r.meetings,
+              touches: r.touches.n, responses: r.responses.n, meetings: r.meetings,
             }))}
             bars={[
               { key: 'touches', label: 'Touches', color: 'var(--border-strong)' },
@@ -440,22 +423,109 @@ function ChannelsReport({ data }) {
             ]}
           />
           <div className="hint" style={{ marginTop: 14 }}>{data.note}</div>
-          {data.unattributedMeetings > 0 && (
-            <div className="hint">
-              {data.unattributedMeetings} meeting{data.unattributedMeetings === 1 ? '' : 's'} could not be
-              attributed to a channel — no touch was logged before the booking.
-            </div>
-          )}
-          {(data.emailIssues.email_failed || data.emailIssues.email_suppressed) && (
-            <div className="banner banner-warn" style={{ marginTop: 12 }}>
-              <span>⚠</span>
-              <div>
-                {data.emailIssues.email_failed ? `${data.emailIssues.email_failed} email(s) failed to send. ` : ''}
-                {data.emailIssues.email_suppressed ? `${data.emailIssues.email_suppressed} were blocked by the do-not-contact list.` : ''}
-              </div>
-            </div>
-          )}
         </div>
+      </div>
+    </div>
+  )
+}
+
+/* One total with its breakdown underneath, always shown. */
+function TotalBlock({ label, n, lines = [], notCounted = [], extra, after, dot = false, empty = 'None' }) {
+  return (
+    <div className="ch-total">
+      <div className="ch-total-head">
+        <span>{label}</span>
+        <span className="ch-total-n">{num(n)}</span>
+      </div>
+      {extra}
+      {lines.length === 0 && notCounted.length === 0 && <div className="ch-line faint">{empty}</div>}
+      {lines.map((l) => (
+        <div className={`ch-line${l.tone ? ` tone-${l.tone}` : ''}`} key={l.key}>
+          {dot && <span className="status-dot" style={{ background: l.color }} />}
+          <span className="ch-line-label">{l.label}{l.positive ? <span className="ch-pos" title="Positive">●</span> : null}</span>
+          <span className="ch-line-n">{num(l.n)}</span>
+        </div>
+      ))}
+      {after}
+      {notCounted.length > 0 && (
+        <>
+          <div className="ch-sub">Not counted above</div>
+          {notCounted.map((l) => (
+            <div className="ch-line faint" key={l.key}>
+              <span className="ch-line-label">{l.label}</span>
+              <span className="ch-line-n">{num(l.n)}</span>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  )
+}
+
+function ChannelCard({ r, title, sub }) {
+  const color = CHANNEL_COLOR[r.channel] || 'var(--text)'
+  return (
+    <div className="card channel-card">
+      <div className="card-head">
+        {title ? <h2 style={{ whiteSpace: 'nowrap' }}>{title}</h2> : <Channel value={r.channel} />}
+        <div className="spacer" />
+        {sub && <span className="small faint" style={{ textAlign: 'right' }}>{sub}</span>}
+      </div>
+      <div className="card-body">
+        <div className="row" style={{ alignItems: 'baseline', gap: 8 }}>
+          <div className="stat-value" style={{ color }}>{num(r.meetings)}</div>
+          <div className="stat-label">Meetings booked</div>
+        </div>
+        <div className="small faint" style={{ marginBottom: 6 }}>
+          Response rate {pct(r.responseRate)} · Meeting rate {pct(r.meetingRate)} · {r.touchesPerMeeting ?? '—'} touches per meeting
+        </div>
+        {r.meetingLines && r.meetingLines.length > 0 && (
+          <TotalBlock label="Meetings by channel" n={r.meetings} lines={r.meetingLines} />
+        )}
+        <TotalBlock label="Touches" n={r.touches.n} lines={r.touches.lines} notCounted={r.touches.notCounted} />
+        <TotalBlock label="Contacts touched — status now" n={r.contacts.n} lines={r.contacts.lines} dot />
+        <TotalBlock
+          label="Responses"
+          n={r.responses.n}
+          lines={r.responses.lines}
+          notCounted={r.responses.notCounted}
+          extra={r.responses.n > 0 ? <div className="ch-line"><span className="ch-line-label">of which positive</span><span className="ch-line-n strong">{num(r.responses.positive)}</span></div> : null}
+        />
+        <OpenWorkBlock w={r.openWork} />
+        <TotalBlock label="Steps skipped" n={r.skipped.n} lines={r.skipped.lines} />
+      </div>
+    </div>
+  )
+}
+
+function OpenWorkBlock({ w }) {
+  return (
+    <TotalBlock
+      label="Open work (right now)"
+      n={w.n}
+      lines={w.lines}
+      after={w.unclaimed > 0 ? <div className="ch-line faint"><span className="ch-line-label">waiting unclaimed in a shared queue</span><span className="ch-line-n">{num(w.unclaimed)}</span></div> : null}
+    />
+  )
+}
+
+function ScrapeCard({ r }) {
+  return (
+    <div className="card channel-card">
+      <div className="card-head">
+        <Channel value="scrape" />
+        <div className="spacer" />
+        <span className="small faint">not a touch</span>
+      </div>
+      <div className="card-body">
+        <div className="row" style={{ alignItems: 'baseline', gap: 8 }}>
+          <div className="stat-value" style={{ color: CHANNEL_COLOR.scrape }}>{num(r.done.n)}</div>
+          <div className="stat-label">Scraping tasks done</div>
+        </div>
+        <TotalBlock label="Results" n={r.done.n} lines={r.done.lines} />
+        <TotalBlock label="Contacts worked — status now" n={r.contacts.n} lines={r.contacts.lines} dot />
+        <OpenWorkBlock w={r.openWork} />
+        <TotalBlock label="Steps skipped" n={r.skipped.n} lines={r.skipped.lines} />
       </div>
     </div>
   )
