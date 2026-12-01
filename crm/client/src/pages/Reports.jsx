@@ -533,13 +533,90 @@ function ScrapeCard({ r }) {
 
 /* -------------------------------------------------------------- */
 
+const ROLE_LABEL = { admin: 'Admin', manager: 'Manager', rep: 'Rep', viewer: 'Read-only', coldcaller: 'Coldcaller', lead_scraper: 'Lead scraper', linkedin_lead_gen: 'LinkedIn lead gen', email_lead_gen: 'Email lead gen' }
+const share = (a, b) => (b ? pct(Math.round((a / b) * 1000) / 10) : '—')
+
+/* Per rep: each group starts with its total (bold), then what makes it up.
+ * `sum` says how the Team total row adds it up (false = leave blank). */
+function repGroups(setOverdueFor) {
+  return [
+    { title: 'Touches', hint: 'In the date range', cols: [
+      { label: 'Touches', total: true, title: 'All touches: LinkedIn + email + calls', v: (r) => r.touches },
+      { label: 'LinkedIn', v: (r) => r.byChannel.linkedin },
+      { label: 'Email', v: (r) => r.byChannel.email },
+      { label: 'Calls', v: (r) => r.byChannel.call },
+    ] },
+    { title: 'Responses', cols: [
+      { label: 'Responses', total: true, title: 'A call conversation (Connected, Callback, Meeting booked, Not interested, Not now), or a LinkedIn / email reply from a person', v: (r) => r.responses || 0 },
+      { label: 'Positive', title: 'Connected, Callback requested, Meeting booked, Positive reply, Replied positive', v: (r) => r.responsesPositive || 0 },
+      { label: 'Other', title: 'Not interested, Not now, questions and other replies', v: (r) => (r.responses || 0) - (r.responsesPositive || 0) },
+      { label: 'Rate', title: 'Responses ÷ touches', v: (r) => r.responses || 0, show: (r) => share(r.responses || 0, r.touches), sum: (rows, s) => share(s((r) => r.responses), s((r) => r.touches)) },
+    ] },
+    { title: 'Meetings', cols: [
+      { label: 'Meetings', total: true, title: 'Contacts moved to Meeting booked by this person', v: (r) => r.meetingsBooked, color: (r) => (r.meetingsBooked ? 'var(--ok)' : undefined) },
+      { label: 'Contacts reached', title: 'Different contacts this person touched', v: (r) => r.contactsTouched, sum: false },
+      { label: 'Conv.', title: 'Meetings ÷ contacts reached', v: (r) => r.conversionRate, show: (r) => pct(r.conversionRate), sum: false },
+    ] },
+    { title: 'Tasks worked', cols: [
+      { label: 'Worked', total: true, title: 'Different tasks this person did anything to in this period. One task can show in more than one column (e.g. claimed, then done).', v: (r) => r.tasksWorked || 0, cellTitle: (r) => (r.activeDays ? `${r.activeDays} active day${r.activeDays === 1 ? '' : 's'} · ${(r.tasksWorked / r.activeDays).toFixed(1)} a day` : undefined) },
+      { label: 'Done', title: 'Mark done, Log call & close, Save & close', v: (r) => r.tasksDone || 0 },
+      { label: 'Skipped', title: 'Skip task or Skip step', v: (r) => r.tasksSkipped || 0 },
+      { label: 'Snoozed', title: 'Snoozed 1 day or 1 week', v: (r) => r.tasksSnoozed || 0 },
+      { label: 'Claimed', title: 'Claimed from a shared queue, or put back in it', v: (r) => r.tasksClaimed || 0 },
+    ] },
+    { title: 'Lead scraping', key: 'scrape', cols: [
+      { label: 'Scraped', total: true, title: 'Lead scraping tasks finished', v: (r) => (r.scrapedFull || 0) + (r.scrapedPartly || 0) + (r.scrapedNone || 0) },
+      { label: 'Found', v: (r) => r.scrapedFull || 0 },
+      { label: 'Found some', v: (r) => r.scrapedPartly || 0 },
+      { label: 'Not found', v: (r) => r.scrapedNone || 0 },
+    ] },
+    { title: 'Open work', hint: 'Right now', cols: [
+      { label: 'Open', total: true, title: 'Open tasks assigned to this person right now (not filtered by date)', v: (r) => r.open?.total || 0 },
+      { label: 'Overdue', title: 'Due before today, same as My Day (paused campaigns left out). Click to see them.', v: (r) => r.open?.overdue ?? r.tasksOverdue,
+        render: (r) => {
+          const n = r.open?.overdue ?? r.tasksOverdue
+          if (!n) return num(0)
+          return (
+            <button className="link-button" title={`See ${r.user.name}'s overdue tasks`}
+              style={{ color: 'var(--danger)', fontWeight: 650, textDecoration: 'underline' }}
+              onClick={() => setOverdueFor({ user: r.user, paused: false })}>{num(n)}</button>
+          )
+        } },
+      { label: 'Due today', v: (r) => r.open?.today || 0 },
+      { label: 'Upcoming', v: (r) => r.open?.upcoming || 0 },
+      { label: 'Paused', title: 'Open tasks on paused campaigns: hidden from My Day until the campaign is switched back on', v: (r) => r.open?.paused || 0,
+        render: (r) => {
+          const n = r.open?.paused || 0
+          if (!n) return num(0)
+          return r.tasksOverduePaused > 0 ? (
+            <button className="link-button" style={{ color: 'var(--text-faint)', textDecoration: 'underline' }}
+              title={`${r.tasksOverduePaused} of these are overdue. Click to see them.`}
+              onClick={() => setOverdueFor({ user: r.user, paused: true })}>{num(n)}</button>
+          ) : <span className="faint">{num(n)}</span>
+        } },
+    ] },
+    { title: 'Book', hint: 'All time', cols: [
+      { label: 'Owns', total: true, title: 'Contacts this person owns (all campaigns, any date)', v: (r) => r.contactsOwned },
+      { label: 'Reached', title: 'Of the contacts they own, how many anyone on the team has reached so far', v: (r) => r.ownedReached || 0,
+        show: (r) => <>{num(r.ownedReached || 0)} <span className="faint">· {share(r.ownedReached || 0, r.contactsOwned)}</span></>,
+        sum: (rows, s) => <>{num(s((r) => r.ownedReached))} <span className="faint">· {share(s((r) => r.ownedReached), s((r) => r.contactsOwned))}</span></> },
+      { label: 'Not reached', title: 'Owned contacts nobody has touched yet', v: (r) => Math.max(0, (r.contactsOwned || 0) - (r.ownedReached || 0)) },
+    ] },
+  ]
+}
+
 function RepsReport({ data }) {
   const [overdueFor, setOverdueFor] = useState(null)
   if (!data) return null
   if (!data.rows.length) return <div className="card"><Empty icon="👥" title="No users to report on" /></div>
 
-  const totalOverdue = data.rows.reduce((s, r) => s + r.tasksOverdue, 0)
+  const totalOverdue = data.rows.reduce((s, r) => s + (r.open?.overdue ?? r.tasksOverdue), 0)
   const totalPaused = data.rows.reduce((s, r) => s + (r.tasksOverduePaused || 0), 0)
+  const sum = (f) => data.rows.reduce((t, r) => t + (Number(f(r)) || 0), 0)
+  // Lead scraping only shows when someone did some in this range.
+  const groups = repGroups(setOverdueFor).filter((g) => g.key !== 'scrape' || sum((r) => (r.scrapedFull || 0) + (r.scrapedPartly || 0) + (r.scrapedNone || 0)) > 0)
+
+  const cell = (g, c, r) => (c.render ? c.render(r) : c.show ? c.show(r) : num(c.v(r)))
 
   return (
     <div className="col" style={{ gap: 14 }}>
@@ -547,125 +624,69 @@ function RepsReport({ data }) {
         <div className="banner banner-warn">
           <span>⚠</span>
           <div>
-            <strong>{num(totalOverdue)} tasks are overdue</strong> across the team. Overdue counts are live,
-            not filtered by the date range, and match My Day: tasks in paused campaigns are left out
-            {totalPaused > 0 && <> ({num(totalPaused)} more are overdue in paused campaigns, shown as “+ paused”)</>}.
+            <strong>{num(totalOverdue)} tasks are overdue</strong> across the team. Open work is live,
+            not filtered by the date range, and matches My Day: tasks in paused campaigns are counted under Paused instead
+            {totalPaused > 0 && <> ({num(totalPaused)} of those are past due)</>}.
           </div>
         </div>
       )}
 
       <div className="card">
-        <div className="card-head"><h2>Per rep</h2></div>
+        <div className="card-head">
+          <h2>Per rep</h2>
+          <div className="spacer" />
+          <span className="small faint">Bold = the total · the columns after it make it up</span>
+        </div>
         <div className="table-wrap">
-          <table className="data">
+          <table className="data reps-table">
             <thead>
               <tr className="th-group">
-                <th />
-                <th colSpan={7} className="center">Outreach</th>
-                <th colSpan={7} className="center">Tasks</th>
-                <th colSpan={2} className="center">Book</th>
+                <th className="rep-col" />
+                {groups.map((g) => (
+                  <th key={g.title} colSpan={g.cols.length} className="center group-start">
+                    {g.title}{g.hint && <span className="faint" style={{ fontWeight: 400 }}> · {g.hint}</span>}
+                  </th>
+                ))}
               </tr>
               <tr>
-                <th style={{ minWidth: 200 }}>Rep</th>
-                <th className="right" title="All touches: LinkedIn + email + calls">Touches</th>
-                <th className="right">LinkedIn</th>
-                <th className="right">Email</th><th className="right">Calls</th>
-                <th className="right" title="Different contacts reached">Contacts</th>
-                <th className="right">Meetings</th>
-                <th className="right" title="Meetings booked ÷ contacts touched">Conv.</th>
-                <th className="right th-start" title="Different tasks this person did anything to in this period (finished or not)">Worked</th>
-                <th className="right" title="Mark done, Log call & close, Save & close">Done</th>
-                <th className="right" title="Skip task or Skip step">Skipped</th>
-                <th className="right" title="Snoozed 1 day or 1 week">Snoozed</th>
-                <th className="right" title="Claimed from a shared queue, or put back in it">Claimed</th>
-                <th className="right" title="Lead scraping tasks finished · how many found details">Scraped</th>
-                <th className="right" title="Open tasks past their due date right now (not filtered by date)">Overdue</th>
-                <th className="right th-start" title="Contacts this person owns (all campaigns, any date)">Owns</th>
-                <th className="right" title="Of the contacts this person owns, how many anyone on the team has reached so far (any date)">Owned reached</th>
+                <th className="rep-col" style={{ minWidth: 180 }}>Rep</th>
+                {groups.map((g) => g.cols.map((c, i) => (
+                  <th key={g.title + c.label} title={c.title}
+                    className={`right${i === 0 ? ' group-start' : ''}${c.total ? ' col-total' : ' col-part'}`}>{c.label}</th>
+                )))}
               </tr>
             </thead>
             <tbody>
               {data.rows.map((r) => (
                 <tr key={r.user.id}>
-                  <td>
+                  <td className="rep-col">
                     <span className="strong">{r.user.name}</span>
-                    <div className="small faint">{{ admin: 'Admin', manager: 'Manager', rep: 'Rep', viewer: 'Read-only', coldcaller: 'Coldcaller', lead_scraper: 'Lead scraper', linkedin_lead_gen: 'LinkedIn lead gen', email_lead_gen: 'Email lead gen' }[r.user.role] || r.user.role} · {r.user.timezone}</div>
+                    <div className="small faint">{ROLE_LABEL[r.user.role] || r.user.role} · {r.user.timezone}</div>
                   </td>
-                  <td className="right strong">{num(r.touches)}</td>
-                  <td className="right">{num(r.byChannel.linkedin)}</td>
-                  <td className="right">{num(r.byChannel.email)}</td>
-                  <td className="right">{num(r.byChannel.call)}</td>
-                  <td className="right">{num(r.contactsTouched)}</td>
-                  <td className="right strong" style={{ color: r.meetingsBooked ? 'var(--ok)' : undefined }}>
-                    {num(r.meetingsBooked)}
-                  </td>
-                  <td className="right">{pct(r.conversionRate)}</td>
-                  <td className="right strong td-start" title={r.activeDays ? `${r.activeDays} active day${r.activeDays === 1 ? '' : 's'} · ${(r.tasksWorked / r.activeDays).toFixed(1)} a day` : undefined}>
-                    {num(r.tasksWorked || 0)}
-                  </td>
-                  <td className="right">{num(r.tasksDone || 0)}</td>
-                  <td className="right">{num(r.tasksSkipped || 0)}</td>
-                  <td className="right">{num(r.tasksSnoozed || 0)}</td>
-                  <td className="right">{num(r.tasksClaimed || 0)}</td>
-                  <td className="right">
-                    {num(r.scraped || 0)}
-                    {r.scraped > 0 && <span className="faint"> · {num(r.scrapedFound || 0)} found</span>}
-                  </td>
-                  <td className="right" style={{ color: r.tasksOverdue ? 'var(--danger)' : undefined, fontWeight: r.tasksOverdue ? 650 : 400 }}>
-                    {r.tasksOverdue ? (
-                      <button className="link-button" title={`See ${r.user.name}'s overdue tasks`}
-                        style={{ color: 'inherit', fontWeight: 'inherit', textDecoration: 'underline' }}
-                        onClick={() => setOverdueFor({ user: r.user, paused: false })}>
-                        {num(r.tasksOverdue)}
-                      </button>
-                    ) : num(r.tasksOverdue)}
-                    {r.tasksOverduePaused > 0 && (
-                      <div>
-                        <button className="link-button small" style={{ color: 'var(--text-faint)', fontWeight: 400 }}
-                          title="Overdue in paused campaigns: hidden from My Day until the campaign is switched back on"
-                          onClick={() => setOverdueFor({ user: r.user, paused: true })}>
-                          +{num(r.tasksOverduePaused)} paused
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                  <td className="right faint td-start">{num(r.contactsOwned)}</td>
-                  <td className="right">
-                    {num(r.ownedReached || 0)}
-                    <span className="faint"> · {pct(r.contactsOwned ? Math.round(((r.ownedReached || 0) / r.contactsOwned) * 100) : 0)}</span>
-                  </td>
+                  {groups.map((g) => g.cols.map((c, i) => (
+                    <td key={g.title + c.label} title={c.cellTitle?.(r)}
+                      className={`right${i === 0 ? ' group-start' : ''}${c.total ? ' col-total' : ' col-part'}`}
+                      style={c.color ? { color: c.color(r) } : undefined}>
+                      {cell(g, c, r)}
+                    </td>
+                  )))}
                 </tr>
               ))}
             </tbody>
-            {data.rows.length > 1 && (() => {
-              const sum = (f) => data.rows.reduce((t, r) => t + (f(r) || 0), 0)
-              return (
-                <tfoot>
-                  <tr>
-                    <td>Team total</td>
-                    <td className="right">{num(sum((r) => r.touches))}</td>
-                    <td className="right">{num(sum((r) => r.byChannel.linkedin))}</td>
-                    <td className="right">{num(sum((r) => r.byChannel.email))}</td>
-                    <td className="right">{num(sum((r) => r.byChannel.call))}</td>
-                    <td className="right" title="Not added up: two people can touch the same contact" />
-                    <td className="right">{num(sum((r) => r.meetingsBooked))}</td>
-                    <td className="right" />
-                    <td className="right td-start">{num(sum((r) => r.tasksWorked))}</td>
-                    <td className="right">{num(sum((r) => r.tasksDone))}</td>
-                    <td className="right">{num(sum((r) => r.tasksSkipped))}</td>
-                    <td className="right">{num(sum((r) => r.tasksSnoozed))}</td>
-                    <td className="right">{num(sum((r) => r.tasksClaimed))}</td>
-                    <td className="right">{num(sum((r) => r.scraped))}</td>
-                    <td className="right">{num(sum((r) => r.tasksOverdue))}</td>
-                    <td className="right td-start">{num(sum((r) => r.contactsOwned))}</td>
-                    <td className="right">
-                      {num(sum((r) => r.ownedReached))}
-                      <span className="faint"> · {pct(sum((r) => r.contactsOwned) ? Math.round((sum((r) => r.ownedReached) / sum((r) => r.contactsOwned)) * 100) : 0)}</span>
+            {data.rows.length > 1 && (
+              <tfoot>
+                <tr>
+                  <td className="rep-col">Team total</td>
+                  {groups.map((g) => g.cols.map((c, i) => (
+                    <td key={g.title + c.label}
+                      className={`right${i === 0 ? ' group-start' : ''}${c.total ? ' col-total' : ''}`}
+                      title={c.sum === false ? 'Not added up: two people can reach the same contact' : undefined}>
+                      {c.sum === false ? '' : typeof c.sum === 'function' ? c.sum(data.rows, sum) : num(sum(c.v))}
                     </td>
-                  </tr>
-                </tfoot>
-              )
-            })()}
+                  )))}
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       </div>

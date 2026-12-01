@@ -803,6 +803,52 @@ router.get('/reps', async (req, res) => {
   const reachedBy = new Map()
   for (const r of reachedOwned) reachedBy.set(String(r._id), (reachedBy.get(String(r._id)) || 0) + r.n)
 
+  /* Responses and lead-scraping results per person, counted the same way as
+     the Channels report: a call conversation, a LinkedIn reply recorded on the
+     task, or a reply logged by hand (auto-replies and bounces left out). */
+  const resultRows = await Activity.aggregate([
+    { $match: { createdAt: { $gte: from, $lte: to }, type: { $in: ['reply_logged', 'call_logged', 'linkedin_action', 'lead_scraped'] }, ...userFilter, ...campFilter } },
+    { $group: { _id: { user: '$user', type: '$type', outcome: '$outcome', replyType: '$meta.replyType' }, n: { $sum: 1 } } },
+  ])
+  const resultsBy = new Map()
+  for (const { _id: g, n } of resultRows) {
+    const k = String(g.user)
+    const r = resultsBy.get(k) || { responses: 0, positive: 0, full: 0, partly: 0, none: 0 }
+    resultsBy.set(k, r)
+    if (g.type === 'lead_scraped') {
+      if (g.outcome === 'found') r.full += n
+      else if (g.outcome === 'partly_found') r.partly += n
+      else r.none += n
+      continue
+    }
+    const key = g.type === 'reply_logged' ? (g.replyType || '') : (g.outcome || '')
+    const isResponse = g.type === 'call_logged' ? CALL_CONVERSATION.has(key)
+      : g.type === 'linkedin_action' ? /^replied_/.test(key)
+        : !NOT_A_RESPONSE.has(key)
+    if (!isResponse) continue
+    r.responses += n
+    if (POSITIVE_REPLY.has(key)) r.positive += n
+  }
+
+  /* Open tasks assigned to each person right now, split like My Day:
+     overdue, due today, upcoming — and those on paused campaigns. */
+  const dayEnd = startOfDay(req.user.timezone || 'UTC', 1)
+  const pausedSet = new Set(pausedIds.map(String))
+  const openBy = new Map()
+  const openTasks = await Task.find({ status: 'pending', assignedTo: { $ne: null }, ...campFilter, ...(req.query.user ? { assignedTo: oid(req.query.user) } : {}) })
+    .select('assignedTo dueAt campaign').lean()
+  for (const t of openTasks) {
+    const k = String(t.assignedTo)
+    const o = openBy.get(k) || { total: 0, overdue: 0, today: 0, upcoming: 0, paused: 0 }
+    openBy.set(k, o)
+    o.total++
+    const due = t.dueAt ? new Date(t.dueAt) : new Date(0)
+    if (t.campaign && pausedSet.has(String(t.campaign))) o.paused++
+    else if (due < dayStart) o.overdue++
+    else if (due < dayEnd) o.today++
+    else o.upcoming++
+  }
+
   // Tasks worked in the period (done, skipped, snoozed, claimed / put back).
   const worked = new Map((await tasksWorked(req, from, to)).totals.map((t) => [t.user, t]))
 
@@ -842,6 +888,12 @@ router.get('/reps', async (req, res) => {
       tasksClaimed: worked.get(key)?.claimed || 0,
       activeDays: worked.get(key)?.activeDays || 0,
       scrapedFound: scrapedBy.get(key)?.found || 0,
+      responses: resultsBy.get(key)?.responses || 0,
+      responsesPositive: resultsBy.get(key)?.positive || 0,
+      scrapedFull: resultsBy.get(key)?.full || 0,
+      scrapedPartly: resultsBy.get(key)?.partly || 0,
+      scrapedNone: resultsBy.get(key)?.none || 0,
+      open: openBy.get(key) || { total: 0, overdue: 0, today: 0, upcoming: 0, paused: 0 },
       dealsWon: wonBy.get(key) || 0,
       dealsLost: lostBy.get(key) || 0,
       wonValueUsd: wonValueBy.get(key) || 0,
