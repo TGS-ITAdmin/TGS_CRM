@@ -3,11 +3,11 @@ import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
 import WorkItem from '../components/WorkItem.jsx'
-import { Channel, Empty, Loading } from '../components/ui.jsx'
+import { Channel, Empty, Loading, Modal } from '../components/ui.jsx'
 import { useToast } from '../components/Toast.jsx'
 import { ConfirmNext } from '../components/OutcomeBits.jsx'
 import { requestNotificationPermission, notificationPermission } from '../components/useReminders.js'
-import { num } from '../components/format.js'
+import { num, fullName, companyName, relativeDate } from '../components/format.js'
 
 function Section({ title, count, hot, children, empty }) {
   return (
@@ -150,6 +150,8 @@ export default function MyDay({ counts }) {
             <div className="stat-sub">tasks completed</div>
           </div>
         </div>
+
+        <MyContacts refreshKey={refreshKey} />
 
         {nothingToDo && (
           <div className="card" style={{ marginBottom: 20 }}>
@@ -406,5 +408,105 @@ function SharedQueue({ queue, onChange }) {
         )}
       </div>
     </div>
+  )
+}
+
+/* What this person did to contacts, today or this week, from the activity
+ * log. Each number opens the list of those contacts. */
+const MY_BOXES = [
+  ['owned', 'Contacts owned', 'you own right now'],
+  ['created', 'Contacts created', 'added or imported by you'],
+  ['status', 'Status changed', 'status, email or DNC'],
+  ['reassignedIn', 'Reassigned to you', 'given to you by others'],
+  ['reassignedOut', 'Reassigned away', 'you gave to someone else'],
+  ['moved', 'Moved', 'to another campaign'],
+  ['removed', 'Removed', 'taken out of a campaign'],
+]
+
+function MyContacts({ refreshKey }) {
+  const toast = useToast()
+  const [period, setPeriod] = useState('today')
+  const [data, setData] = useState(null)
+  const [open, setOpen] = useState(null)
+  useEffect(() => {
+    api.myContacts({ period }).then(setData).catch((err) => toast.error(err.message))
+  }, [period, refreshKey]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const counts = data?.counts || {}
+  return (
+    <div className="card" style={{ marginBottom: 20 }}>
+      <div className="card-head">
+        <h2>My contacts</h2>
+        <span className="small faint" style={{ flex: 1 }}>What you did to contacts {period === 'today' ? 'today' : 'this week (from Monday)'} · click a number to see them</span>
+        <div className="row" style={{ gap: 4 }}>
+          <button className={`btn btn-sm${period === 'today' ? ' btn-primary' : ''}`} onClick={() => setPeriod('today')}>Today</button>
+          <button className={`btn btn-sm${period === 'week' ? ' btn-primary' : ''}`} onClick={() => setPeriod('week')}>This week</button>
+        </div>
+      </div>
+      <div className="my-contacts-grid">
+        {MY_BOXES.map(([key, label, sub]) => (
+          <div key={key} className="my-contacts-box">
+            <div className="stat-label">{label}</div>
+            {data && counts[key] > 0 ? (
+              <button className="link-button stat-value" title={`See the ${label.toLowerCase()}`} onClick={() => setOpen(key)}>
+                {num(counts[key])}
+              </button>
+            ) : (
+              <div className="stat-value faint">{data ? num(counts[key] || 0) : '…'}</div>
+            )}
+            <div className="stat-sub">{sub}</div>
+          </div>
+        ))}
+      </div>
+      {open && <MyContactsList box={open} period={period} onClose={() => setOpen(null)} />}
+    </div>
+  )
+}
+
+function MyContactsList({ box, period, onClose }) {
+  const { user } = useAuth()
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    api.myContacts({ period, list: box }).then((d) => setData(d.list)).catch((err) => setError(err.message))
+  }, [box, period])
+  const label = MY_BOXES.find(([k]) => k === box)?.[1] || ''
+  const when = box === 'owned' ? '' : period === 'today' ? ' today' : ' this week'
+  return (
+    <Modal title={`${label}${when}${data ? ` (${num(data.total)})` : ''}`} onClose={onClose} width="wide"
+      footer={
+        <>
+          {box === 'owned' && <Link className="btn" to={`/contacts?owner=${user.id}`} onClick={onClose}>Open in Contacts</Link>}
+          <div className="spacer" />
+          <button className="btn" onClick={onClose}>Close</button>
+        </>
+      }>
+      {error ? <div className="banner banner-danger">{error}</div> : !data ? <Loading /> : data.rows.length === 0 ? (
+        <Empty icon="✓" title="None">Nothing here for this period.</Empty>
+      ) : (
+        <>
+          <div className="table-wrap" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
+            <table className="data">
+              <thead><tr><th>Contact</th><th>{box === 'owned' ? 'Status' : 'What changed'}</th><th>{box === 'owned' ? 'Last updated' : 'When'}</th></tr></thead>
+              <tbody>
+                {data.rows.map((r) => (
+                  <tr key={r.contact._id}>
+                    <td>
+                      <Link to={`/contacts/${r.contact._id}`} onClick={onClose} className="strong">{fullName(r.contact)}</Link>
+                      {companyName(r.contact) && <div className="small faint">{companyName(r.contact)}</div>}
+                    </td>
+                    <td className="small">{r.detail || '—'}</td>
+                    <td className="small nowrap">{relativeDate(r.at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {data.total > data.rows.length && (
+            <div className="small faint" style={{ marginTop: 8 }}>Showing {num(data.rows.length)} of {num(data.total)}.</div>
+          )}
+        </>
+      )}
+    </Modal>
   )
 }

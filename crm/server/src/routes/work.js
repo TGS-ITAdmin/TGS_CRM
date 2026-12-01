@@ -261,6 +261,135 @@ router.get('/tasks', async (req, res) => {
   res.json({ items, total, page, pages: Math.ceil(total / limit) })
 })
 
+/* ---- My contacts (My Day): what this person did to contacts ----
+ * Today or this week (from Monday), in their own timezone. Read from the
+ * activity log, like Reports > Other work. Each contact counts once per box.
+ *   owned          contacts they own now (not tied to the period)
+ *   created        contacts they created, one by one or by import
+ *   status         contacts whose status / email status / DNC they changed
+ *   reassignedIn   contacts someone else made theirs
+ *   reassignedOut  contacts they gave to someone else
+ *   moved          contacts they moved to another campaign
+ *   removed        contacts they took out of a campaign
+ * ?list=<box> returns that box's contacts too. */
+const MY_CONTACT_BOXES = ['owned', 'created', 'status', 'reassignedIn', 'reassignedOut', 'moved', 'removed']
+const STATUS_FIELDS = ['status', 'emailStatus', 'dncStatus', 'doNotContact', 'lostReason']
+
+router.get('/my-contacts', async (req, res) => {
+  const { AuditOp, AuditChange } = require('../lib/audit')
+  const me = req.user._id
+  const tz = req.user.timezone || 'UTC'
+  const period = req.query.period === 'week' ? 'week' : 'today'
+  let from = startOfDay(tz)
+  if (period === 'week') {
+    const dow = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(new Date())
+    const back = (['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(dow) + 7) % 7
+    from = startOfDay(tz, -back)
+  }
+
+  // My own changes in the period (task actions are not contact changes).
+  const myOps = await AuditOp.find({ user: me, kind: 'change', changeCount: { $gt: 0 }, at: { $gte: from } }).select('path').lean()
+  const opPath = new Map(myOps.map((o) => [String(o._id), o.path || '']))
+  const opIds = [...opPath.keys()]
+  const mine = []
+  for (let i = 0; i < opIds.length; i += 2000) {
+    mine.push(...await AuditChange.find({ op: { $in: opIds.slice(i, i + 2000) }, model: { $in: ['Contact', 'Enrollment'] } })
+      .select('op at model action entityId fields before after').lean())
+  }
+  // Contacts someone else (or an import) handed to me.
+  const handedToMe = await AuditChange.find({
+    model: 'Contact', action: 'update', fields: 'owner', at: { $gte: from },
+    'after.owner': { $in: [me, String(me)] },
+  }).select('op at entityId before after').lean()
+
+  const boxes = Object.fromEntries(MY_CONTACT_BOXES.filter((b) => b !== 'owned').map((b) => [b, new Map()]))
+  const put = (box, contactId, at, detail) => {
+    const k = String(contactId)
+    if (!boxes[box].has(k)) boxes[box].set(k, { contact: k, at, detail })
+  }
+  const enrolIds = mine.filter((c) => c.model === 'Enrollment').map((c) => c.entityId)
+  const enrols = new Map((await Enrollment.find({ _id: { $in: enrolIds } }).select('contact campaign').populate('campaign', 'name').lean())
+    .map((e) => [String(e._id), e]))
+  const people = new Map()
+  const personName = async (id) => {
+    if (!id) return 'nobody'
+    const k = String(id)
+    if (!people.has(k)) people.set(k, (await User.findById(k).select('name').lean())?.name || 'someone')
+    return people.get(k)
+  }
+
+  // The names people see on screen, not the stored codes.
+  const { statusList, EMAIL_STATUSES, DNC_STATUSES } = require('../lib/lifecycle')
+  const FIELD_NAME = { status: 'Status', emailStatus: 'Email status', dncStatus: 'DNC', doNotContact: 'Do not contact', lostReason: 'Lost reason' }
+  let statusNames = null
+  const shown = async (field, v) => {
+    if (v === undefined || v === null || v === '') return '—'
+    if (field === 'doNotContact') return v ? 'Yes' : 'No'
+    if (field === 'emailStatus') return EMAIL_STATUSES.find((x) => x.value === v)?.label || v
+    if (field === 'dncStatus') return DNC_STATUSES.find((x) => x.value === v)?.label || v
+    if (field === 'status') {
+      statusNames = statusNames || new Map((await statusList()).map((x) => [x.value, x.label]))
+      return statusNames.get(v) || v
+    }
+    return String(v)
+  }
+
+  for (const c of mine.sort((a, b) => b.at - a.at)) {
+    const path = opPath.get(String(c.op)) || ''
+    if (c.model === 'Contact') {
+      if (c.action === 'create') { put('created', c.entityId, c.at, /\/import$/.test(path) ? 'Imported' : 'Created'); continue }
+      if (c.action !== 'update') continue
+      const f = c.fields || []
+      if (f.includes('owner') && String(c.after?.owner || '') !== String(me)) {
+        put('reassignedOut', c.entityId, c.at, `Given to ${await personName(c.after?.owner)}`)
+      }
+      const st = f.filter((x) => STATUS_FIELDS.includes(x))
+      if (st.length) {
+        const parts = []
+        for (const x of st) parts.push(`${FIELD_NAME[x]}: ${await shown(x, c.before?.[x])} → ${await shown(x, c.after?.[x])}`)
+        put('status', c.entityId, c.at, parts.join(' · '))
+      }
+      continue
+    }
+    // Enrollment: a move takes a contact out of one campaign and into another.
+    const e = enrols.get(String(c.entityId))
+    if (!e) continue
+    if (/^\/api\/campaigns\/move$/.test(path) && c.action === 'update' && (c.fields || []).includes('status')) {
+      const into = mine.find((x) => x.op && String(x.op) === String(c.op) && x.model === 'Enrollment' && x.action === 'create' &&
+        String(enrols.get(String(x.entityId))?.contact) === String(e.contact))
+      const to = into ? enrols.get(String(into.entityId))?.campaign?.name : ''
+      put('moved', e.contact, c.at, `${e.campaign?.name || 'a campaign'} → ${to || 'another campaign'}`)
+    } else if (/^\/api\/campaigns\/enrollments\/[0-9a-f]{24}\/exit$/.test(path) && c.action === 'update') {
+      put('removed', e.contact, c.at, `Taken out of ${e.campaign?.name || 'a campaign'}`)
+    }
+  }
+  for (const c of handedToMe.sort((a, b) => b.at - a.at)) {
+    if (String(c.before?.owner || '') === String(me)) continue
+    const op = await AuditOp.findById(c.op).select('userName').lean()
+    put('reassignedIn', c.entityId, c.at, `From ${await personName(c.before?.owner)}${op?.userName ? ` (by ${op.userName})` : ''}`)
+  }
+
+  const counts = { owned: await Contact.countDocuments({ owner: me }) }
+  for (const [b, m] of Object.entries(boxes)) counts[b] = m.size
+
+  let list = null
+  const want = String(req.query.list || '')
+  if (MY_CONTACT_BOXES.includes(want)) {
+    let rows
+    if (want === 'owned') {
+      const cs = await Contact.find({ owner: me }).sort({ updatedAt: -1 }).limit(300).select(CONTACT_FIELDS).populate('company', 'name').lean()
+      rows = cs.map((c) => ({ contact: c, at: c.updatedAt, detail: c.status || '' }))
+    } else {
+      const items = [...boxes[want].values()].slice(0, 300)
+      const cs = new Map((await Contact.find({ _id: { $in: items.map((x) => x.contact) } }).select(CONTACT_FIELDS).populate('company', 'name').lean())
+        .map((c) => [String(c._id), c]))
+      rows = items.map((x) => ({ ...x, contact: cs.get(x.contact) || null })).filter((x) => x.contact)
+    }
+    list = { box: want, rows, total: counts[want] }
+  }
+  res.json({ period, from, counts, list })
+})
+
 /* ---- One person's overdue tasks (Reports > Reps > Overdue) ----
  * Same definition as the number on the report: open, due before today
  * began (viewer's timezone), optionally one campaign. Anyone who can see

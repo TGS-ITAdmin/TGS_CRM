@@ -47,6 +47,61 @@ function withContactScope(match, contactIds) {
 }
 
 /* ==================================================================== */
+/* Skipped steps — campaign steps that produced no task or email         */
+/* ==================================================================== */
+/* Every skip is already on the contact's timeline ("step_skipped"). This
+ * lists them in one place: the CRM's own skips (touch caps, do not contact,
+ * bounced email, compliance) and steps a person skipped by hand. */
+function skipReason(a) {
+  const body = String(a.body || '')
+  if (a.user) return { group: 'by_person', label: 'Skipped by a person' }
+  if (/^Touch cap reached/i.test(body)) return { group: 'touch_cap', label: `Touch cap reached (${a.channel || 'channel'})` }
+  if (/do not contact/i.test(body)) return { group: 'dnc', label: 'Contact is do-not-contact' }
+  if (/^Calls blocked/i.test(body)) return { group: 'calls_blocked', label: 'Calls blocked (DNC status)' }
+  if (/bounced|unsubscribed/i.test(body)) return { group: 'email_blocked', label: 'Email bounced or unsubscribed' }
+  if (/compliance/i.test(body)) return { group: 'compliance', label: 'Waiting for compliance sign-off' }
+  return { group: 'other', label: 'Other' }
+}
+
+router.get('/skipped-steps', async (req, res) => {
+  const { from, to } = range(req)
+  const contactIds = await visibleContactIds(req)
+  const match = withContactScope({ type: 'step_skipped', createdAt: { $gte: from, $lte: to } }, contactIds)
+  if (/^[0-9a-f]{24}$/i.test(String(req.query.campaign || ''))) match.campaign = oid(req.query.campaign)
+  const all = await Activity.find(match).sort({ createdAt: -1 }).limit(5000)
+    .populate({ path: 'contact', select: 'firstName lastName companyName company owner', populate: [{ path: 'company', select: 'name' }, { path: 'owner', select: 'name' }] })
+    .populate('campaign', 'name')
+    .populate('user', 'name')
+    .lean()
+
+  const groups = {}
+  const rows = all.map((a) => {
+    const reason = skipReason(a)
+    groups[reason.group] = groups[reason.group] || { group: reason.group, label: reason.label.replace(/ \(.*\)$/, ''), n: 0 }
+    groups[reason.group].n++
+    return {
+      _id: a._id, at: a.createdAt, channel: a.channel || '', stageIndex: a.stageIndex,
+      step: String(a.title || '').replace(/^(Email|Call|LinkedIn) step (skipped|held) — /, '').replace(/^Skipped step \d+ — /, ''),
+      reason: reason.label, group: reason.group, detail: a.body || '',
+      by: a.user?.name || '',
+      campaign: a.campaign ? { _id: a.campaign._id, name: a.campaign.name } : null,
+      contact: a.contact ? {
+        _id: a.contact._id, firstName: a.contact.firstName, lastName: a.contact.lastName,
+        company: a.contact.company?.name || a.contact.companyName || '', owner: a.contact.owner?.name || '',
+      } : null,
+    }
+  })
+  const only = String(req.query.reason || '')
+  const shown = only ? rows.filter((r) => r.group === only) : rows
+  res.json({
+    total: rows.length,
+    groups: Object.values(groups).sort((a, b) => b.n - a.n),
+    rows: shown.slice(0, 500),
+    more: Math.max(0, shown.length - 500),
+  })
+})
+
+/* ==================================================================== */
 /* 1. Funnel — how many contacts entered each stage, and what % moved on    */
 /* ==================================================================== */
 router.get('/funnel', async (req, res) => {

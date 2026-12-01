@@ -14,6 +14,7 @@ const TABS = [
   { key: 'channels', label: 'Channels' },
   { key: 'reps', label: 'Reps' },
   { key: 'scoreboard', label: 'Scoreboard' },
+  { key: 'skipped', label: 'Skipped steps' },
 ]
 
 const PRESETS = [
@@ -131,6 +132,8 @@ export default function Reports() {
             api.reportReps({ ...range, campaign: campaign || undefined }),
             api.reportOtherWork({ ...range, campaign: campaign || undefined }),
           ]).then(([reps, other]) => ({ ...reps, other, from: range.from, campaign: campaign || '' }))
+          : tab === 'skipped'
+          ? api.reportSkippedSteps({ ...range, campaign: campaign || undefined })
           : api.reportScoreboard({ ...range, campaign: campaign || undefined, unit: spanDays(days, custom) <= 14 ? 'day' : 'week' }),
       ])
       if (req !== latest.current) return // a newer tab/filter was picked meanwhile
@@ -250,6 +253,7 @@ export default function Reports() {
             {tab === 'channels' && <ChannelsReport data={data.value} />}
             {tab === 'reps' && <RepsReport data={data.value} />}
             {tab === 'scoreboard' && <Scoreboard data={data.value} />}
+            {tab === 'skipped' && <SkippedSteps data={data.value} />}
           </>
         )}
       </div>
@@ -615,6 +619,85 @@ function RepsReport({ data }) {
         </div>
       </div>
       {overdueFor && <OverdueList user={overdueFor.user} startPaused={overdueFor.paused} campaign={data.campaign} onClose={() => setOverdueFor(null)} />}
+    </div>
+  )
+}
+
+/* Campaign steps that produced no task or email, and why. A skipped step
+ * leaves the contact waiting out that step's time, then moving on — so from
+ * the rep's side the task "never showed up". */
+const SKIP_HELP = {
+  touch_cap: 'Cold campaigns allow only so many touches per channel per contact. Raise the cap in Settings → Global rules, or untick Cold on the campaign.',
+  dnc: 'The contact is flagged do not contact, so every step is skipped.',
+  calls_blocked: 'Call steps are skipped while the DNC status is anything but Clear.',
+  email_blocked: 'Email steps are skipped (or swapped to a call/LinkedIn task) when the address bounced or unsubscribed.',
+  compliance: 'Cold campaigns create no email or call work until compliance sign-off is recorded in Settings → Global rules.',
+  by_person: 'Someone clicked Skip step on a task or contact.',
+  other: '',
+}
+
+function SkippedSteps({ data }) {
+  const [only, setOnly] = useState('')
+  if (!data) return null
+  const rows = only ? data.rows.filter((r) => r.group === only) : data.rows
+  if (!data.total) {
+    return <div className="card"><Empty icon="✓" title="No skipped steps">Every campaign step in this period turned into a task or email.</Empty></div>
+  }
+  return (
+    <div className="col" style={{ gap: 14 }}>
+      <div className="card">
+        <div className="card-body">
+          <div className="row wrap" style={{ gap: 6 }}>
+            <button className={`btn btn-sm${!only ? ' btn-primary' : ''}`} onClick={() => setOnly('')}>All · {num(data.total)}</button>
+            {data.groups.map((g) => (
+              <button key={g.group} className={`btn btn-sm${only === g.group ? ' btn-primary' : ''}`} onClick={() => setOnly(g.group)}>
+                {g.label} · {num(g.n)}
+              </button>
+            ))}
+          </div>
+          {only && SKIP_HELP[only] && <div className="hint" style={{ marginTop: 8 }}>{SKIP_HELP[only]}</div>}
+          {!only && (
+            <div className="hint" style={{ marginTop: 8 }}>
+              A skipped step creates no task, so nothing shows on My Day: the contact waits out that step&rsquo;s time, then moves on.
+              Pick a reason above to see what to do about it.
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="card">
+        <div className="table-wrap">
+          <table className="data">
+            <thead>
+              <tr><th>When</th><th>Contact</th><th>Owner</th><th>Campaign</th><th>Step</th><th>Reason</th><th>Skipped by</th></tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r._id}>
+                  <td className="nowrap small">{shortDate(r.at)}</td>
+                  <td>
+                    {r.contact ? <Link to={`/contacts/${r.contact._id}`} className="strong">{fullName(r.contact)}</Link> : '—'}
+                    {r.contact?.company && <div className="small faint">{r.contact.company}</div>}
+                  </td>
+                  <td className="small">{r.contact?.owner || '—'}</td>
+                  <td className="small">{r.campaign?.name || '—'}</td>
+                  <td className="small">
+                    <span className="row" style={{ gap: 6, alignItems: 'center' }}>
+                      {r.channel && <Channel value={r.channel} showLabel={false} />}
+                      <span>{Number.isInteger(r.stageIndex) ? `${r.stageIndex + 1}. ` : ''}{r.step}</span>
+                    </span>
+                  </td>
+                  <td className="small" title={r.detail}>
+                    {r.reason}
+                    {r.detail && r.group !== 'by_person' && <div className="faint">{r.detail}</div>}
+                  </td>
+                  <td className="small">{r.by || <span className="faint">CRM (automatic)</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {data.more > 0 && <div className="card-body small faint">Showing the newest 500. {num(data.more)} more in this period — narrow the dates or pick a campaign.</div>}
+      </div>
     </div>
   )
 }

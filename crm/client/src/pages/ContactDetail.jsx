@@ -293,8 +293,9 @@ export default function ContactDetail() {
                 ) : (
                   enrollments.map((e) => (
                     <div key={e._id} className="work-item">
-                      <div className="work-row" style={{ cursor: 'default' }}>
-                        <div className="work-main">
+                      {/* Text keeps its width; the buttons drop below it when space is short. */}
+                      <div className="work-row" style={{ cursor: 'default', flexWrap: 'wrap', rowGap: 8 }}>
+                        <div className="work-main" style={{ flex: '1 1 240px', minWidth: 0 }}>
                           <div className="work-name">
                             {e.campaign
                               ? <Link to={`/campaigns/${e.campaign._id}`}>{e.campaign.name}</Link>
@@ -323,7 +324,7 @@ export default function ContactDetail() {
                           </div>
                         </div>
                         {e.status === 'paused' && (
-                          <div className="work-actions">
+                          <div className="work-actions" style={{ flexWrap: 'wrap' }}>
                             <button className="btn btn-primary btn-sm"
                               onClick={() => act(() => api.resumeFlow(contact._id, e._id), 'Flow resumed')}>
                               Resume
@@ -335,7 +336,7 @@ export default function ContactDetail() {
                           </div>
                         )}
                         {e.status === 'active' && (
-                          <div className="work-actions">
+                          <div className="work-actions" style={{ flexWrap: 'wrap' }}>
                             <button className="btn btn-sm"
                               onClick={() => act(() => api.pauseFlow(contact._id, e._id), 'Flow paused')}>
                               Pause

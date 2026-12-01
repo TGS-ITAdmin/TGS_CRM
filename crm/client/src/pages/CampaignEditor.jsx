@@ -91,8 +91,19 @@ export default function CampaignEditor() {
       .map(({ i }) => i)
   }
 
+  /* Steps added, removed or moved since the last save: open tasks then no
+     longer line up with step numbers, so they are not offered for updating. */
+  function stepsRearranged() {
+    const before = savedStages.map((st) => String(st._id || ''))
+    const now = campaign.stages.map((st) => String(st._id || ''))
+    return before.length !== now.length || before.some((sid, i) => sid !== now[i])
+  }
+
+  /* Saving always says what happened to work already waiting on edited steps,
+     so a missing "Update open tasks?" question is never a mystery. */
   async function save() {
     const changed = editedSteps()
+    if (changed.length && stepsRearranged()) return doSave(null, 'rearranged')
     if (changed.length) {
       setSaving(true)
       try {
@@ -100,15 +111,17 @@ export default function CampaignEditor() {
         const withWork = steps.filter((x) => x.tasks + x.drafts > 0)
         if (withWork.length) { setOpenWork(withWork); return }
       } catch {
-        // Could not count: just save, nothing is refreshed.
+        setSaving(false)
+        return doSave(null, 'unchecked')
       } finally {
         setSaving(false)
       }
+      return doSave(null, 'nothingWaiting')
     }
     await doSave(null)
   }
 
-  async function doSave(refresh) {
+  async function doSave(refresh, note = '') {
     setSaving(true)
     try {
       const r = await api.updateCampaign(id, {
@@ -131,7 +144,11 @@ export default function CampaignEditor() {
           : ''
         toast.success(`${parts.join(' and ') || 'Nothing'} updated to the new wording.${kept}`, 'Campaign saved')
       } else {
-        toast.success('Campaign saved')
+        toast.success({
+          nothingWaiting: 'No one has an open task or unsent email on the steps you changed, so there was nothing else to update. The new wording is used as contacts reach those steps.',
+          rearranged: 'Steps were added, removed or moved, so open tasks and unsent emails kept their wording. Save wording changes on their own to be offered the update.',
+          unchecked: 'Open tasks could not be checked just now, so they kept their old wording. Save again to be offered the update.',
+        }[note] || 'Campaign saved', note ? 'Campaign saved' : undefined)
       }
       setOpenWork(null)
       load()
