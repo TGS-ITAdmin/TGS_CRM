@@ -1,4 +1,5 @@
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
+import { useRememberLists } from './components/nav.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { useAuth } from './contexts/AuthContext.jsx'
 import { useReminders } from './components/useReminders.js'
@@ -113,6 +114,7 @@ export default function App() {
   const { user, loading } = useAuth()
   const location = useLocation()
   const counts = useReminders(user)
+  useRememberLists()
 
   if (loading) return <Loading label="Starting up…" />
 

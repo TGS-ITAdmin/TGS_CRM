@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useUrlState } from '../components/nav.jsx'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -13,8 +14,8 @@ export default function CallList() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [campaigns, setCampaigns] = useState([])
-  const [campaign, setCampaign] = useState('')
-  const [hideOutOfHours, setHideOutOfHours] = useState(false)
+  const [campaign, setCampaign] = useUrlState('campaign', '')
+  const [hideOutOfHours, setHideOutOfHours] = useUrlState('hide', false)
 
   const load = useCallback(async () => {
     setLoading(true)

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { BackButton } from '../components/nav.jsx'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -82,7 +83,7 @@ export default function DealDetail() {
   return (
     <>
       <div className="topbar">
-        <Link className="btn btn-ghost btn-sm" to="/deals">←</Link>
+        <BackButton to="/deals" />
         <div style={{ minWidth: 0 }}>
           <h1 className="truncate">{deal.name}</h1>
           <div className="topbar-sub truncate">

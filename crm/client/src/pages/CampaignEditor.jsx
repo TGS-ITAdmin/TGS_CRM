@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { BackButton } from '../components/nav.jsx'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -164,7 +165,7 @@ export default function CampaignEditor() {
   return (
     <>
       <div className="topbar">
-        <Link className="btn btn-ghost btn-sm" to="/campaigns">←</Link>
+        <BackButton to="/campaigns" />
         <div style={{ minWidth: 0 }}>
           <h1 className="truncate">{campaign.name}</h1>
           <div className="topbar-sub">

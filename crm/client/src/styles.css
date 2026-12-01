@@ -582,3 +582,13 @@ table.data tfoot td { font-weight: 650; background: var(--surface-2); border-bot
 .reps-table th.col-part { font-weight: 500; }
 .reps-table .rep-col { position: sticky; left: 0; background: var(--surface, #fff); z-index: 1; }
 .reps-table thead .rep-col { z-index: 2; }
+
+/* Back button on records: big, easy target */
+.back-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 40px; height: 40px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  transition: background .12s, border-color .12s, color .12s;
+}
+.back-btn:hover { background: var(--accent-soft, rgba(37,99,235,.1)); border-color: var(--accent); color: var(--accent); }
+.back-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

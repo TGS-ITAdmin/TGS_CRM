@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { BackButton } from '../components/nav.jsx'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -65,7 +66,7 @@ export default function QuoteDetail() {
   return (
     <>
       <div className="topbar">
-        <Link className="btn btn-ghost btn-sm" to="/quotes">←</Link>
+        <BackButton to="/quotes" />
         <div style={{ minWidth: 0 }}>
           <h1 className="truncate">
             {quote.number}{quote.version > 1 && <span className="faint"> · v{quote.version}</span>}

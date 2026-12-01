@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useUrlState } from '../components/nav.jsx'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -17,8 +18,8 @@ const TABS = [
 export default function Outbox() {
   const { smtp, users } = useAuth()
   const toast = useToast()
-  const [tab, setTab] = useState('queued')
-  const [page, setPage] = useState(1)
+  const [tab, setTab] = useUrlState('tab', 'queued')
+  const [page, setPage] = useUrlState('page', 1)
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState(new Set())
@@ -121,7 +122,7 @@ export default function Outbox() {
         <div className="tabs">
           {TABS.map((t) => (
             <button key={t.key} className={`tab${tab === t.key ? ' active' : ''}`}
-              onClick={() => { setTab(t.key); setPage(1) }}>
+              onClick={() => setTab(t.key)}>
               {t.label}
             </button>
           ))}

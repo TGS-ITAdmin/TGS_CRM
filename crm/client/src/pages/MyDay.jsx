@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useUrlState } from '../components/nav.jsx'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -425,7 +426,7 @@ const MY_BOXES = [
 
 function MyContacts({ refreshKey }) {
   const toast = useToast()
-  const [period, setPeriod] = useState('today')
+  const [period, setPeriod] = useUrlState('mine', 'today')
   const [data, setData] = useState(null)
   const [open, setOpen] = useState(null)
   useEffect(() => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { BackButton } from '../components/nav.jsx'
 import CampaignSelect, { CampaignChoiceHint } from '../components/CampaignSelect.jsx'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
@@ -98,7 +99,7 @@ export default function ImportContacts() {
   return (
     <>
       <div className="topbar">
-        <Link className="btn btn-ghost btn-sm" to="/contacts">←</Link>
+        <BackButton to="/contacts" />
         <div>
           <h1>Import contacts</h1>
           <div className="topbar-sub">CSV or Excel upload with column mapping and duplicate detection</div>

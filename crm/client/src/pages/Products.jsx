@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useUrlState } from '../components/nav.jsx'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
 import { useToast } from '../components/Toast.jsx'
@@ -24,7 +25,7 @@ export default function Products() {
   const toast = useToast()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
-  const [showInactive, setShowInactive] = useState(false)
+  const [showInactive, setShowInactive] = useUrlState('inactive', false)
   const [editing, setEditing] = useState(null)
   const [creating, setCreating] = useState(false)
   const [deleting, setDeleting] = useState(null)
