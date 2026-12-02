@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -29,45 +29,57 @@ const PRESETS = [
   { label: 'Custom dates…', days: 'custom' },
 ]
 
-function isoDaysAgo(days) {
-  return new Date(Date.now() - days * 86400000).toISOString().slice(0, 10)
+/* Timezones the report can be read in. Days (Today, Yesterday, Week to
+ * date…), "due today" / "overdue" and every time shown follow the pick. */
+const REPORT_TZS = [
+  { value: 'Asia/Manila', label: 'PH time (Manila)', short: 'PH' },
+  { value: 'America/New_York', label: 'US Eastern (New York)', short: 'ET' },
+  { value: 'America/Chicago', label: 'US Central (Chicago)', short: 'CT' },
+  { value: 'America/Denver', label: 'US Mountain (Denver)', short: 'MT' },
+  { value: 'America/Los_Angeles', label: 'US Pacific (Los Angeles)', short: 'PT' },
+]
+const DEFAULT_TZ = 'Asia/Manila'
+const ReportTz = createContext(DEFAULT_TZ)
+const useReportTz = () => useContext(ReportTz)
+
+// Today's date (YYYY-MM-DD) in a timezone.
+const dayIn = (tz, at = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)
+const addDays = (ymd, n) => new Date(Date.UTC(...ymd.split('-').map((x, i) => Number(x) - (i === 1 ? 1 : 0))) + n * 86400000).toISOString().slice(0, 10)
+const offsetIn = (tz, at) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    .formatToParts(at).map((x) => [x.type, x.value]))
+  return Date.UTC(+p.year, +p.month - 1, +p.day, p.hour === '24' ? 0 : +p.hour, +p.minute, +p.second) - at.getTime()
+}
+// The exact moment a calendar day starts in a timezone.
+const startOf = (ymd, tz) => {
+  const guess = Date.UTC(...ymd.split('-').map((x, i) => Number(x) - (i === 1 ? 1 : 0)))
+  let t = guess - offsetIn(tz, new Date(guess))
+  t = guess - offsetIn(tz, new Date(t))
+  return new Date(t)
 }
 
-const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-const midnight = (ymd) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(y, m - 1, d) }
-
-/* The period as exact times on this computer's clock. Today, Week to date
- * (from Monday) and Month to date run from midnight until now; Yesterday is
- * the whole of yesterday; Custom is from the start of its first day to the
- * end of its last day. */
-function rangeOf(days, custom) {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  if (days === 'custom' && custom) {
-    const end = midnight(custom.to)
-    end.setDate(end.getDate() + 1)
-    return { from: midnight(custom.from).toISOString(), to: new Date(end.getTime() - 1).toISOString() }
-  }
-  if (days === 'yesterday') {
-    const from = new Date(today)
-    from.setDate(from.getDate() - 1)
-    return { from: from.toISOString(), to: new Date(today.getTime() - 1).toISOString() }
-  }
-  if (days === 'today') return { from: today.toISOString() }
+/* The period as exact times in the report's timezone. Today, Week to date
+ * (from Monday), Month to date and Last N days run up to the end of today;
+ * Yesterday is the whole of yesterday; Custom is from the start of its
+ * first day to the end of its last day. */
+function rangeOf(days, custom, tz) {
+  const today = dayIn(tz)
+  const endOf = (ymd) => new Date(startOf(addDays(ymd, 1), tz).getTime() - 1).toISOString()
+  const span = (fromYmd, toYmd) => ({ from: startOf(fromYmd, tz).toISOString(), to: endOf(toYmd), tz })
+  if (days === 'custom' && custom) return span(custom.from, custom.to)
+  if (days === 'yesterday') return span(addDays(today, -1), addDays(today, -1))
+  if (days === 'today') return span(today, today)
   if (days === 'wtd') {
-    today.setDate(today.getDate() - ((today.getDay() + 6) % 7)) // back to Monday
-    return { from: today.toISOString() }
+    const dow = new Date(today + 'T00:00:00Z').getUTCDay()
+    return span(addDays(today, -((dow + 6) % 7)), today)
   }
-  if (days === 'mtd') {
-    today.setDate(1)
-    return { from: today.toISOString() }
-  }
-  return { from: isoDaysAgo(days) }
+  if (days === 'mtd') return span(today.slice(0, 8) + '01', today)
+  return span(addDays(today, -days), today)
 }
 
 /* Length of the period in days, to pick daily or weekly scoreboard points. */
 function spanDays(days, custom) {
-  if (days === 'custom' && custom) return Math.round((midnight(custom.to) - midnight(custom.from)) / 86400000) + 1
+  if (days === 'custom' && custom) return Math.round((Date.parse(custom.to) - Date.parse(custom.from)) / 86400000) + 1
   return typeof days === 'string' ? 1 : days
 }
 
@@ -80,8 +92,10 @@ export default function Reports() {
   const tab = params.get('tab') || 'pipeline'
   const campaign = params.get('campaign') || ''
   const daysParam = params.get('days')
+  const tzParam = params.get('tz')
+  const tz = REPORT_TZS.some((z) => z.value === tzParam) ? tzParam : DEFAULT_TZ
   // Custom needs a valid from ≤ to, neither in the future; otherwise it waits for one.
-  const todayStr = localDay(new Date())
+  const todayStr = dayIn(tz)
   const cFrom = params.get('from') || ''
   const cTo = params.get('to') || ''
   const customOk = /^\d{4}-\d{2}-\d{2}$/.test(cFrom) && /^\d{4}-\d{2}-\d{2}$/.test(cTo) && cFrom <= cTo && cTo <= todayStr
@@ -111,8 +125,8 @@ export default function Reports() {
   const load = useCallback(async () => {
     setLoading(true)
     if (waitingForDates) { setLoading(false); return }
-    const range = rangeOf(days, custom)
-    const key = `${tab}|${campaign}|${days}|${cFrom}|${cTo}`
+    const range = rangeOf(days, custom, tz)
+    const key = `${tab}|${campaign}|${days}|${cFrom}|${cTo}|${tz}`
     const req = ++latest.current
     try {
       const [sum, main] = await Promise.all([
@@ -120,7 +134,7 @@ export default function Reports() {
         tab === 'pipeline'
           ? api.reportPipeline(range)
           : tab === 'forecast'
-          ? api.reportForecast({ months: 6 })
+          ? api.reportForecast({ months: 6, tz })
           : tab === 'funnel'
           ? campaign
             ? api.reportFunnel({ ...range, campaign })
@@ -146,7 +160,7 @@ export default function Reports() {
     } finally {
       if (req === latest.current) setLoading(false)
     }
-  }, [tab, campaign, days, cFrom, cTo]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, campaign, days, cFrom, cTo, tz]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load() }, [load])
 
@@ -156,7 +170,7 @@ export default function Reports() {
         <div>
           <h1>Reports</h1>
           <div className="topbar-sub">
-            {summary ? `${shortDate(summary.range.from)} – ${shortDate(summary.range.to)}` : 'Loading…'}
+            {summary ? `${shortDate(summary.range.from, tz)} – ${shortDate(summary.range.to, tz)} · ${REPORT_TZS.find((z) => z.value === tz)?.short} time` : 'Loading…'}
             {!isAdmin && ' · your contacts only'}
           </div>
         </div>
@@ -166,8 +180,8 @@ export default function Reports() {
             const v = e.target.value
             if (v === 'custom') {
               // Start from the period on screen, e.g. the last 7 days.
-              const r = rangeOf(days === 'custom' ? 30 : days, custom)
-              set({ days: v, from: cFrom || localDay(new Date(r.from)), to: cTo || todayStr })
+              const r = rangeOf(days === 'custom' ? 30 : days, custom, tz)
+              set({ days: v, from: cFrom || dayIn(tz, new Date(r.from)), to: cTo || todayStr })
             } else set({ days: v, from: '', to: '' })
           }}>
           {PRESETS.map((p) => <option key={p.days} value={p.days}>{p.label}</option>)}
@@ -181,12 +195,17 @@ export default function Reports() {
               aria-label="To" onChange={(e) => set({ to: e.target.value })} />
           </div>
         )}
+        <select className="select" style={{ maxWidth: 210 }} value={tz} title="Timezone for the dates, days and times in these reports"
+          aria-label="Timezone" onChange={(e) => set({ tz: e.target.value === DEFAULT_TZ ? '' : e.target.value })}>
+          {REPORT_TZS.map((z) => <option key={z.value} value={z.value}>{z.label}</option>)}
+        </select>
         <select className="select" style={{ maxWidth: 230 }} value={campaign} onChange={(e) => set({ campaign: e.target.value })}>
           <option value="">{tab === 'funnel' ? 'Pick a campaign…' : 'All campaigns'}</option>
           {campaigns.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
         </select>
       </div>
 
+      <ReportTz.Provider value={tz}>
       <div className="page">
         {summary && (
           <div className="grid grid-3" style={{ marginBottom: 18 }}>
@@ -253,7 +272,7 @@ export default function Reports() {
         {/* Each tab only draws data loaded for it — never the previous tab's. */}
         {waitingForDates ? (
           <div className="card"><Empty icon="📅" title="Pick the dates">Choose a start and end date above. The end date can be today at the latest.</Empty></div>
-        ) : loading || data?.key !== `${tab}|${campaign}|${days}|${cFrom}|${cTo}` ? <Loading /> : (
+        ) : loading || data?.key !== `${tab}|${campaign}|${days}|${cFrom}|${cTo}|${tz}` ? <Loading /> : (
           <>
             {tab === 'pipeline' && <PipelineReport data={data.value} />}
             {tab === 'forecast' && <ForecastReport data={data.value} />}
@@ -265,6 +284,7 @@ export default function Reports() {
           </>
         )}
       </div>
+      </ReportTz.Provider>
     </>
   )
 }
@@ -774,6 +794,7 @@ const SKIP_HELP = {
 }
 
 function SkippedSteps({ data }) {
+  const tz = useReportTz()
   const [only, setOnly] = useState('')
   if (!data) return null
   const rows = only ? data.rows.filter((r) => r.group === only) : data.rows
@@ -810,7 +831,7 @@ function SkippedSteps({ data }) {
             <tbody>
               {rows.map((r) => (
                 <tr key={r._id}>
-                  <td className="nowrap small">{shortDate(r.at)}</td>
+                  <td className="nowrap small">{shortDate(r.at, tz)}</td>
                   <td>
                     {r.contact ? <Link to={`/contacts/${r.contact._id}`} className="strong">{fullName(r.contact)}</Link> : '—'}
                     {r.contact?.company && <div className="small faint">{r.contact.company}</div>}
@@ -842,13 +863,13 @@ function SkippedSteps({ data }) {
 /* One person's overdue tasks, oldest first: who, what step, how late.
  * Each row links to the contact so it can be worked or reassigned. */
 function OverdueList({ user, campaign, startPaused = false, onClose }) {
-  const { user: me } = useAuth()
+  const tz = useReportTz()
   const [paused, setPaused] = useState(startPaused)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   useEffect(() => {
     setData(null)
-    api.overdueTasks({ user: user.id, campaign: campaign || undefined, paused: paused ? '1' : undefined })
+    api.overdueTasks({ user: user.id, campaign: campaign || undefined, paused: paused ? '1' : undefined, tz })
       .then(setData).catch((err) => setError(err.message))
   }, [user.id, campaign, paused])
   const daysLate = (d) => Math.max(1, Math.floor((Date.now() - new Date(d).getTime()) / 86400000))
@@ -893,7 +914,7 @@ function OverdueList({ user, campaign, startPaused = false, onClose }) {
                       {t.campaign?.name || '—'}
                       {t.campaign && t.campaign.active === false && <span className="faint"> (paused)</span>}
                     </td>
-                    <td className="small nowrap">{dueLabel(t.dueAt, me.timezone).replace(/^overdue — /, '')}</td>
+                    <td className="small nowrap">{dueLabel(t.dueAt, tz).replace(/^overdue — /, '')}</td>
                     <td className="right nowrap" style={{ color: 'var(--danger)', fontWeight: 600 }}>{daysLate(t.dueAt)}d</td>
                   </tr>
                 ))}
@@ -1042,6 +1063,7 @@ function OtherWork({ data, from, range, campaign }) {
    View only. */
 function OtherWorkDetails({ open, range, campaign, logLink, onClose }) {
   const { row, col } = open
+  const tz = useReportTz()
   const [state, setState] = useState({ loading: true })
   useEffect(() => {
     let live = true
@@ -1082,7 +1104,7 @@ function OtherWorkDetails({ open, range, campaign, logLink, onClose }) {
               <tbody>
                 {state.rows.map((e, i) => (
                   <tr key={i}>
-                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{dateTime(e.at)}</td>
+                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{dateTime(e.at, tz)}</td>
                     <td>
                       {e.contactId && e.contact !== 'Deleted contact'
                         ? <Link to={`/contacts/${e.contactId}`}>{e.contact}</Link>
@@ -1110,6 +1132,7 @@ function OtherWorkDetails({ open, range, campaign, logLink, onClose }) {
 /* -------------------------------------------------------------- */
 
 function Scoreboard({ data }) {
+  const tz = useReportTz()
   if (!data) return null
 
   return (
@@ -1128,6 +1151,7 @@ function Scoreboard({ data }) {
             </div>
           )}
           <LineChart
+            timeZone={tz}
             series={data.series}
             keys={[
               { key: 'added', label: 'Contacts added to campaigns', color: 'var(--text-faint)' },

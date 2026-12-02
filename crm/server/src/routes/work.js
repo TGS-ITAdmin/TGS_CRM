@@ -400,7 +400,10 @@ router.get('/overdue', async (req, res) => {
   if (user !== String(req.user._id) && !req.can('reports.viewTeam')) {
     return res.status(403).json({ error: 'You can only see your own overdue tasks' })
   }
-  const base = { assignedTo: user, status: 'pending', dueAt: { $lt: startOfDay(req.user.timezone || 'UTC') } }
+  // Reports can pass the timezone picked there (?tz=), so the list matches the count.
+  let tz = req.user.timezone || 'UTC'
+  try { if (req.query.tz) { new Intl.DateTimeFormat('en-US', { timeZone: String(req.query.tz) }); tz = String(req.query.tz) } } catch { /* keep own */ }
+  const base = { assignedTo: user, status: 'pending', dueAt: { $lt: startOfDay(tz) } }
   if (/^[0-9a-f]{24}$/i.test(String(req.query.campaign || ''))) base.campaign = req.query.campaign
   // Like My Day, paused campaigns are left out unless asked for (?paused=1).
   const paused = await Campaign.find({ active: false }).distinct('_id')

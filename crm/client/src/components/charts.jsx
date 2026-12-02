@@ -56,7 +56,7 @@ export function FunnelChart({ stages }) {
   )
 }
 
-export function LineChart({ series, keys, height = 190 }) {
+export function LineChart({ series, keys, height = 190, timeZone }) {
   if (!series?.length) return <div className="small faint">Not enough data yet.</div>
 
   const w = 720
@@ -101,7 +101,7 @@ export function LineChart({ series, keys, height = 190 }) {
           if (i % every !== 0) return null
           return (
             <text key={i} x={x(i)} y={h - 8} textAnchor="middle" fontSize="10" fill="var(--text-faint)">
-              {new Date(p.bucket).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+              {new Date(p.bucket).toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(timeZone ? { timeZone } : {}) })}
             </text>
           )
         })}

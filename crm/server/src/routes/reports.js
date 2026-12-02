@@ -15,7 +15,7 @@ const {
 const { stageList } = require('../lib/deals')
 const { getSettings } = require('../lib/money')
 const { requireAuth, ownerScope } = require('../middleware/auth')
-const { startOfDay } = require('../lib/time')
+const { startOfDay, endOfDay, offsetMs } = require('../lib/time')
 
 const router = express.Router()
 router.use(requireAuth)
@@ -26,14 +26,40 @@ const POSITIVE_CALL = new Set(
   CALL_OUTCOMES.filter((o) => o.positive).map((o) => o.value)
 )
 
+/* The timezone a report is read in: the one picked on the Reports page
+   (?tz=…), otherwise the viewer's own. Decides where days start and end. */
+function reportTz(req) {
+  const tz = String(req.query.tz || '')
+  if (tz) {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return tz } catch { /* not a real zone */ }
+  }
+  return req.user?.timezone || 'UTC'
+}
+
+// Midnight at the start of a calendar day (YYYY-MM-DD) in a timezone.
+function zonedMidnight(ymd, tz) {
+  const [y, m, d] = ymd.split('-').map(Number)
+  const guess = Date.UTC(y, m - 1, d)
+  let t = guess - offsetMs(new Date(guess), tz)
+  t = guess - offsetMs(new Date(t), tz) // again, in case daylight saving changed that day
+  return new Date(t)
+}
+
 function range(req) {
-  const to = req.query.to ? new Date(req.query.to) : new Date()
+  const tz = reportTz(req)
+  const plain = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''))
+  let to = req.query.to ? new Date(req.query.to) : new Date()
+  // A plain date means "to the end of that day" in the report's timezone;
+  // an exact time is kept as is (the screen sends exact times).
+  if (plain(req.query.to)) {
+    const next = new Date(Date.UTC(...req.query.to.split('-').map((n, i) => Number(n) - (i === 1 ? 1 : 0))) + 86400000).toISOString().slice(0, 10)
+    to = new Date(zonedMidnight(next, tz).getTime() - 1)
+  } else if (!req.query.to) {
+    to = new Date(endOfDay(tz).getTime() - 1)
+  }
   const from = req.query.from
-    ? new Date(req.query.from)
+    ? (plain(req.query.from) ? zonedMidnight(req.query.from, tz) : new Date(req.query.from))
     : new Date(to.getTime() - 30 * 86400000)
-  // A plain date means "to the end of that day"; an exact time is kept as is
-  // (the screen sends one for Yesterday, to end at midnight on its clock).
-  if (!req.query.to || !String(req.query.to).includes('T')) to.setHours(23, 59, 59, 999)
   return { from, to }
 }
 
@@ -417,8 +443,8 @@ router.get('/channels', async (req, res) => {
   /* ---- Open work right now (not limited to the date range) ----
      Same "overdue" as My Day: due before today began in the viewer's
      timezone. Work on paused campaigns is listed on its own line. */
-  const dayStart = startOfDay(req.user.timezone || 'UTC')
-  const dayEnd = startOfDay(req.user.timezone || 'UTC', 1)
+  const dayStart = startOfDay(reportTz(req))
+  const dayEnd = startOfDay(reportTz(req), 1)
   const pausedIds = await Campaign.find({ active: false }).distinct('_id')
   const pausedSet = new Set(pausedIds.map(String))
   const openMatch = withContactScope({ ...campaignFilter }, contactIds)
@@ -573,7 +599,7 @@ router.get('/tasks-worked', async (req, res) => {
 
 async function tasksWorked(req, from, to) {
   const { AuditOp } = require('../lib/audit')
-  const tz = req.user.timezone || 'UTC'
+  const tz = reportTz(req)
   const filter = { at: { $gte: from, $lte: to }, kind: 'change', method: 'POST', changeCount: { $gt: 0 }, path: TASK_ACTION_PATH }
   if (req.query.user) filter.user = oid(req.query.user)
   const ops = await AuditOp.find(filter).select('user userName path at').sort({ at: 1 }).limit(100000).lean()
@@ -1029,7 +1055,7 @@ router.get('/reps', async (req, res) => {
   /* Same definition of overdue as My Day: open, due before today began, and
      not in a paused campaign (paused work is hidden from My Day until the
      campaign is switched back on). Paused ones are counted separately. */
-  const dayStart = startOfDay(req.user.timezone || 'UTC')
+  const dayStart = startOfDay(reportTz(req))
   const pausedIds = await Campaign.find({ active: false }).distinct('_id')
   const overdueBase = { status: 'pending', dueAt: { $lt: dayStart }, ...campFilter }
   const NONE = { _id: null } // matches nothing
@@ -1134,7 +1160,7 @@ router.get('/reps', async (req, res) => {
 
   /* Open tasks assigned to each person right now, split like My Day:
      overdue, due today, upcoming — and those on paused campaigns. */
-  const dayEnd = startOfDay(req.user.timezone || 'UTC', 1)
+  const dayEnd = startOfDay(reportTz(req), 1)
   const pausedSet = new Set(pausedIds.map(String))
   const openBy = new Map()
   const openTasks = await Task.find({ status: 'pending', assignedTo: { $ne: null }, ...campFilter, ...(req.query.user ? { assignedTo: oid(req.query.user) } : {}) })
@@ -1241,7 +1267,7 @@ router.get('/scoreboard', async (req, res) => {
     {
       $group: {
         _id: {
-          bucket: { $dateTrunc: { date: '$createdAt', unit, startOfWeek: 'monday' } },
+          bucket: { $dateTrunc: { date: '$createdAt', unit, startOfWeek: 'monday', timezone: reportTz(req) } },
           type: '$type',
         },
         n: { $sum: 1 },
