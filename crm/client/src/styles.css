@@ -592,3 +592,10 @@ table.data tfoot td { font-weight: 650; background: var(--surface-2); border-bot
 }
 .back-btn:hover { background: var(--accent-soft, rgba(37,99,235,.1)); border-color: var(--accent); color: var(--accent); }
 .back-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Other work: shaded columns are the ones counted in Total */
+.ow-table td.in-total, .ow-table th.in-total { background: rgba(37, 99, 235, .07); }
+.ow-table td.col-total.in-total, .ow-table th.col-total.in-total { background: rgba(37, 99, 235, .12); }
+.ow-table tfoot td.in-total { background: rgba(37, 99, 235, .1); }
+.ow-legend { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: rgba(37, 99, 235, .25); vertical-align: -2px; }
+.ow-bulk { font-size: 11px; color: var(--text-faint); white-space: nowrap; }

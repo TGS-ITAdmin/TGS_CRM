@@ -944,7 +944,7 @@ const OTHER_WORK_GROUPS = [
     ['reassignedFrom', 'Reassigned from', 'Contacts taken off this person and given to someone else (whoever did it). Click to see to whom.', 'Contact', 'part'],
   ] },
 ]
-const OW_COLS = OTHER_WORK_GROUPS.flatMap((g) => g.cols.map((c, i) => ({ key: c[0], label: c[1], tip: c[2], model: c[3], kind: c[4], start: i === 0 && !!g.title })))
+const OW_COLS = OTHER_WORK_GROUPS.flatMap((g) => g.cols.map((c, i) => ({ key: c[0], label: c[1], tip: c[2], model: c[3], kind: c[4], start: i === 0 && !!g.title, inTotal: c[0] !== 'assignedTo' && c[0] !== 'reassignedFrom' })))
 
 function OtherWork({ data, from, range, campaign }) {
   const [open, setOpen] = useState(null)
@@ -958,21 +958,28 @@ function OtherWork({ data, from, range, campaign }) {
   const days = [1, 7, 30, 90].find((d) => d >= sinceDays) || ''
   const logLink = (user, model, q) => `/activity-log?${new URLSearchParams({ user, model, q: q || '', days: String(days) })}`
   const sum = (k) => rows.reduce((t, r) => t + (r[k] || 0), 0)
-  const cls = (c, extra = '') => `right${c.start ? ' group-start' : ''}${c.kind === 'total' ? ' col-total' : c.kind === 'part' ? ' col-part' : ''}${extra}`
+  const cls = (c, extra = '') => `right${c.start ? ' group-start' : ''}${c.kind === 'total' ? ' col-total' : c.kind === 'part' ? ' col-part' : ''}${c.inTotal ? ' in-total' : ''}${extra}`
   const value = (r, c) => {
     const n = r[c.key] || 0
     if (!n) return <span className="faint">0</span>
-    if (canDetails) {
-      return <button className="link-button" title="See what was changed" onClick={() => setOpen({ row: r, col: c })}>{num(n)}</button>
-    }
-    return <span>{num(n)}</span>
+    const bulk = r.bulk?.[c.key] || 0
+    const shown = canDetails
+      ? <button className="link-button" title="See what was changed" onClick={() => setOpen({ row: r, col: c })}>{num(n)}</button>
+      : <span>{num(n)}</span>
+    if (!bulk) return shown
+    return (
+      <>
+        {shown}
+        <div className="ow-bulk" title={`${bulk} of these were changed in bulk (one click on many contacts), so they are not in Total`}>{num(bulk)} bulk</div>
+      </>
+    )
   }
   return (
     <div className="card">
       <div className="card-head">
         <h2>Other work</h2>
         <span className="small faint">
-          From the Activity log · counted by contacts (an import of 30 = 30){canDetails ? ' · click a number to see each change' : ''}
+          From the Activity log · counted by contacts (an import of 30 = 30) · <span className="ow-legend" /> shaded = counted in Total{canDetails ? ' · click a number to see each change' : ''}
           {data.campaignFiltered && ' · campaign filter: only work on that campaign’s contacts'}
         </span>
       </div>
@@ -980,7 +987,7 @@ function OtherWork({ data, from, range, campaign }) {
         <div className="card-body small faint">Nothing else was done in this period.</div>
       ) : (
         <div className="table-wrap">
-          <table className="data reps-table">
+          <table className="data reps-table ow-table">
             <thead>
               <tr className="th-group">
                 <th className="rep-col" />
@@ -994,7 +1001,7 @@ function OtherWork({ data, from, range, campaign }) {
               <tr>
                 <th className="rep-col" style={{ minWidth: 170 }}>Rep</th>
                 {OW_COLS.map((c) => <th key={c.key} className={cls(c)} title={c.tip}>{c.label}</th>)}
-                <th className="right group-start col-total" title="Created + Imported + Added to campaign + Moved/removed + Edited + Status changed">Total</th>
+                <th className="right group-start col-total" title="Different contacts this person worked on one by one in the shaded columns (each contact once, however many things they did to it). Bulk actions (one click on many contacts) and reassignments are not counted.">Total<div className="small faint" style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>contacts worked on</div></th>
               </tr>
             </thead>
             <tbody>
@@ -1011,7 +1018,7 @@ function OtherWork({ data, from, range, campaign }) {
                 <tr>
                   <td className="rep-col">Team total</td>
                   {OW_COLS.map((c) => <td key={c.key} className={cls(c)}>{num(sum(c.key))}</td>)}
-                  <td className="right group-start col-total">{num(sum('total'))}</td>
+                  <td className="right group-start col-total" title="Each person's Total added up (two people working on the same contact count it twice)">{num(sum('total'))}</td>
                 </tr>
               </tfoot>
             )}
@@ -1082,7 +1089,7 @@ function OtherWorkDetails({ open, range, campaign, logLink, onClose }) {
                         : <span className="faint">{e.contact}</span>}
                       {e.company && <div className="small faint">{e.company}</div>}
                     </td>
-                    <td className="small">{e.change}</td>
+                    <td className="small">{e.change}{e.bulk && <span className="pill" style={{ marginLeft: 6 }} title="Done in one click on many contacts: not in Total">bulk</span>}</td>
                     <td className="small" style={{ whiteSpace: 'nowrap' }}>{e.by || '—'}</td>
                   </tr>
                 ))}

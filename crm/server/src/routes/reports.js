@@ -653,6 +653,9 @@ const WORK_GROUPS = [
   'assignedTo', 'reassignedFrom',
 ]
 const WORK_TOTAL = ['contactsCreated', 'imported', 'addedToCampaign', 'movedRemoved', 'contactsEdited', 'statusChanged']
+/* Total = DIFFERENT contacts this person worked on one by one in any of
+   these columns (each contact once). Bulk actions and reassignments are left out. */
+const WORK_IN_TOTAL = new Set(WORK_GROUPS.filter((g) => g !== 'assignedTo' && g !== 'reassignedFrom'))
 const STATUS_PART = {
   status: 'status_contact', emailStatus: 'status_email', dncStatus: 'status_dnc', doNotContact: 'status_dnc',
   lostReason: 'status_lostNurture', nurture: 'status_lostNurture', restartDate: 'status_lostNurture',
@@ -718,6 +721,28 @@ async function otherWork(req, from, to, collect = null) {
       .map((e) => [String(e._id), String(e.campaign)]))
   }
 
+  /* Which contact each change is about, and which clicks were bulk: one
+     action that changed more than one contact (imports aside, which are
+     counted as imports). Bulk work shows in the columns but not in Total. */
+  const enrolNoContact = changes.filter((c) => c.model === 'Enrollment' && !c.after?.contact && !c.before?.contact).map((c) => c.entityId)
+  const enrolContact = new Map(enrolNoContact.length
+    ? (await Enrollment.find({ _id: { $in: enrolNoContact } }).select('contact').lean()).map((e) => [String(e._id), String(e.contact)])
+    : [])
+  const contactOf = (c) => (c.model === 'Contact' ? String(c.entityId)
+    : String(c.after?.contact || c.before?.contact || enrolContact.get(String(c.entityId)) || ''))
+  const opContacts = new Map()
+  for (const c of changes) {
+    const k = String(c.op)
+    if (!opContacts.has(k)) opContacts.set(k, new Set())
+    const id = contactOf(c)
+    if (id) opContacts.get(k).add(id)
+  }
+  const isBulk = (opId, path) => !/^\/api\/contacts\/import$/.test(path || '') && (opContacts.get(String(opId))?.size || 0) > 1
+  const worked = new Map() // user → Set(contact) worked on one by one
+  const bulkBy = new Map() // user → group → Set(contact) changed in bulk
+  let currentContact = ''
+  let currentBulk = false
+
   // Each record counts once per person per column (an import that creates
   // and then updates a contact is still one imported contact).
   const per = new Map()
@@ -739,6 +764,16 @@ async function otherWork(req, from, to, collect = null) {
       // One save that changed several fields is one line.
       if (!entries.some((e) => e.id === d.id)) entries.push(d)
     }
+    if (WORK_IN_TOTAL.has(group) && currentContact) {
+      if (currentBulk) {
+        if (!bulkBy.has(k)) bulkBy.set(k, {})
+        const g = bulkBy.get(k)
+        ;(g[group] = g[group] || new Set()).add(currentContact)
+      } else {
+        if (!worked.has(k)) worked.set(k, new Set())
+        worked.get(k).add(currentContact)
+      }
+    }
     const id = `${k}|${group}|${current}`
     if (seen.has(id)) return
     seen.add(id)
@@ -756,8 +791,10 @@ async function otherWork(req, from, to, collect = null) {
     if (!op) continue
     const path = op.path || ''
     current = `${c.model}:${c.entityId}`
+    currentContact = contactOf(c)
+    currentBulk = isBulk(c.op, path)
     describe = (group) => ({
-      id: String(c._id), at: c.at, by: op.userName || '', model: c.model, entityId: String(c.entityId),
+      id: String(c._id), bulk: currentBulk, at: c.at, by: op.userName || '', model: c.model, entityId: String(c.entityId),
       contact: c.model === 'Contact' ? String(c.entityId) : String(c.after?.contact || c.before?.contact || ''),
       enrollment: c.model === 'Enrollment' ? String(c.entityId) : null,
       campaign: c.after?.campaign ? String(c.after.campaign) : null,
@@ -820,6 +857,7 @@ async function otherWork(req, from, to, collect = null) {
     const toId = c.after?.owner ? String(c.after.owner) : ''
     if (fromId === toId) continue
     current = `owner:${c.entityId}`
+    currentContact = ''
     describe = (group) => ({
       id: String(c._id), at: c.at, by: op.userName || '', model: 'Contact', contact: String(c.entityId), group,
       ownerFrom: who(fromId), ownerTo: who(toId),
@@ -839,7 +877,9 @@ async function otherWork(req, from, to, collect = null) {
     detailOut.set(k, Object.fromEntries(Object.entries(d).map(([g, m]) => [g,
       [...m.entries()].map(([label, n]) => ({ label, n })).sort((a, b) => b.n - a.n || a.label.localeCompare(b.label))])))
   }
-  return { per, details: detailOut, entries, valueLabel, statusLine }
+  const workedCount = new Map([...worked.entries()].map(([k, set]) => [k, set.size]))
+  const bulkCount = new Map([...bulkBy.entries()].map(([k, g]) => [k, Object.fromEntries(Object.entries(g).map(([grp, set]) => [grp, set.size]))]))
+  return { per, details: detailOut, entries, valueLabel, statusLine, workedCount, bulkCount }
 }
 
 /* Turns a collected change into one readable line for the detail list. */
@@ -916,6 +956,7 @@ router.get('/other-work/entries', async (req, res) => {
     contact: contactName.get(e.contact)?.name || (e.contact ? 'Deleted contact' : '—'),
     company: contactName.get(e.contact)?.company || '',
     change: changeText(e, campaignNames, valueLabel, statusLine),
+    bulk: !!e.bulk,
   }))
   res.json({ rows, total: entries.length, contacts: new Set(entries.map((e) => e.contact)).size, truncated: entries.length > 500 })
 })
@@ -923,15 +964,16 @@ router.get('/other-work/entries', async (req, res) => {
 router.get('/other-work', async (req, res) => {
   if (!req.can('reports.viewTeam')) req.query.user = req.user._id.toString()
   const { from, to } = range(req)
-  const { per, details } = await otherWork(req, from, to)
+  const { per, details, workedCount, bulkCount } = await otherWork(req, from, to)
   const names = new Map((await User.find({ _id: { $in: [...per.keys()] } }).select('name role').lean()).map((u) => [String(u._id), u]))
   const rows = [...per.entries()]
     .map(([user, g]) => ({
       user, name: names.get(user)?.name || 'Unknown', role: names.get(user)?.role || '', ...g,
-      total: WORK_TOTAL.reduce((t, k) => t + g[k], 0),
+      total: workedCount.get(user) || 0,
+      bulk: bulkCount.get(user) || {},
       details: details.get(user) || {},
     }))
-    .filter((r) => r.total > 0 || r.assignedTo > 0 || r.reassignedFrom > 0)
+    .filter((r) => WORK_TOTAL.some((k) => r[k] > 0) || r.assignedTo > 0 || r.reassignedFrom > 0)
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
   res.json({ rows, groups: WORK_GROUPS, campaignFiltered: !!req.query.campaign })
 })
