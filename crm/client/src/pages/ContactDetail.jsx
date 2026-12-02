@@ -12,7 +12,7 @@ import CampaignSelect, { CampaignChoiceHint } from '../components/CampaignSelect
 import { PickOne, SetCompanyDialog, TagDialog } from '../components/ContactBulkDialogs.jsx'
 import { ConfirmNext, NextStepBox, OutcomeFields, useOutcomePreview } from '../components/OutcomeBits.jsx'
 import { Channel, Confirm, CopyButton, Empty, Loading, Modal, StatusPill } from '../components/ui.jsx'
-import { dateTime, fullName, relativeDate } from '../components/format.js'
+import { dateTime, fullName, relativeDate, linkedinUrl, webUrl } from '../components/format.js'
 
 const DOT_CLASS = {
   email_sent: 'email', email_failed: 'alert', email_suppressed: 'alert',
@@ -492,7 +492,7 @@ export default function ContactDetail() {
                 </Row>
                 <Row label="LinkedIn">
                   {contact.linkedinUrl ? (
-                    <a href={contact.linkedinUrl} target="_blank" rel="noreferrer noopener">Open profile ↗</a>
+                    <a href={linkedinUrl(contact.linkedinUrl)} target="_blank" rel="noreferrer noopener">Open profile ↗</a>
                   ) : null}
                 </Row>
                 <Row label="Company">
@@ -530,13 +530,13 @@ export default function ContactDetail() {
                   <Row label="Company size">{contact.company.employeeCount}</Row>
                   <Row label="Website">
                     {contact.company.website ? (
-                      <a href={contact.company.website.startsWith('http') ? contact.company.website : `https://${contact.company.website}`}
+                      <a href={webUrl(contact.company.website)}
                         target="_blank" rel="noreferrer noopener" className="truncate">{contact.company.website}</a>
                     ) : null}
                   </Row>
                   <Row label="Company LinkedIn">
                     {contact.company.linkedinUrl ? (
-                      <a href={contact.company.linkedinUrl} target="_blank" rel="noreferrer noopener">Open ↗</a>
+                      <a href={linkedinUrl(contact.company.linkedinUrl, 'company')} target="_blank" rel="noreferrer noopener">Open ↗</a>
                     ) : null}
                   </Row>
                   <div className="divider" style={{ margin: '10px 0' }} />

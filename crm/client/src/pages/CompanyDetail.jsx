@@ -9,7 +9,7 @@ import CompanyForm from '../components/CompanyForm.jsx'
 import DealForm from '../components/DealForm.jsx'
 import ContactForm from '../components/ContactForm.jsx'
 import { Channel, Confirm, Empty, Loading, Modal, StatusPill } from '../components/ui.jsx'
-import { dateTime, fullName, relativeDate, num, money, shortDate } from '../components/format.js'
+import { dateTime, fullName, relativeDate, num, money, shortDate, linkedinUrl, webUrl } from '../components/format.js'
 
 const DOT_CLASS = {
   email_sent: 'email', email_failed: 'alert', email_suppressed: 'alert',
@@ -276,7 +276,7 @@ export default function CompanyDetail() {
                 <Row label="Email domain">{company.domain ? <span className="mono small">{company.domain}</span> : null}</Row>
                 <Row label="Website">
                   {company.website ? (
-                    <a href={company.website.startsWith('http') ? company.website : `https://${company.website}`}
+                    <a href={webUrl(company.website)}
                       target="_blank" rel="noreferrer noopener" className="truncate">{company.website}</a>
                   ) : null}
                 </Row>
@@ -284,7 +284,7 @@ export default function CompanyDetail() {
                 <Row label="Company size">{company.employeeCount}</Row>
                 <Row label="Main phone">{company.phone ? <a href={`tel:${company.phone}`}>{company.phone}</a> : null}</Row>
                 <Row label="LinkedIn">
-                  {company.linkedinUrl ? <a href={company.linkedinUrl} target="_blank" rel="noreferrer noopener">Open ↗</a> : null}
+                  {company.linkedinUrl ? <a href={linkedinUrl(company.linkedinUrl, 'company')} target="_blank" rel="noreferrer noopener">Open ↗</a> : null}
                 </Row>
                 <Row label="Location">{company.location}</Row>
                 <Row label="Timezone">{company.timezone}</Row>

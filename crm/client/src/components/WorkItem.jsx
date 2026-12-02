@@ -6,7 +6,7 @@ import { useToast } from './Toast.jsx'
 import { Channel, CopyButton, Modal, StatusPill } from './ui.jsx'
 import CampaignSelect, { CampaignChoiceHint } from './CampaignSelect.jsx'
 import { ConfirmNext, NextStepBox, OutcomeFields, useOutcomePreview } from './OutcomeBits.jsx'
-import { fullName, companyName, dueLabel, isOverdue } from './format.js'
+import { fullName, companyName, dueLabel, isOverdue, linkedinUrl } from './format.js'
 
 /* One row of the work queue. Collapsed it shows who and why; expanded it
  * shows the merged script and everything needed to close the task without
@@ -165,7 +165,7 @@ export default function WorkItem({ task, onDone, defaultOpen = false }) {
         <div className="work-body">
           <div className="row wrap" style={{ padding: '12px 0 10px' }}>
             {contact.linkedinUrl && (
-              <a className="btn btn-sm" href={contact.linkedinUrl} target="_blank" rel="noreferrer noopener">
+              <a className="btn btn-sm" href={linkedinUrl(contact.linkedinUrl)} target="_blank" rel="noreferrer noopener">
                 Open LinkedIn ↗
               </a>
             )}

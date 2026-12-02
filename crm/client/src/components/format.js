@@ -174,3 +174,27 @@ export function dateInput(value) {
   if (Number.isNaN(d.getTime())) return ''
   return d.toISOString().slice(0, 10)
 }
+
+/* Turns a saved web address into one the browser opens as an outside site,
+ * however it was typed or imported: "linkedin.com/in/x", "www.x.com",
+ * "//x.com", " https://x.com " all work. Nothing saved is changed. */
+export function webUrl(value) {
+  let v = String(value || '').trim()
+  if (!v) return ''
+  if (/^https?:\/\//i.test(v)) return v.replace(/^http:\/\//i, 'https://').replace(/\s/g, '%20')
+  if (v.startsWith('//')) return `https:${v}`
+  v = v.replace(/^[a-z]+:\/*/i, '') // e.g. "https:/x.com" or "htps://x.com"
+  return `https://${v.replace(/\s/g, '%20')}`
+}
+
+/* LinkedIn profile / company page from whatever was saved: a full or partial
+ * address, "/in/name", "in/name", or just the profile name ("jeff-white"). */
+export function linkedinUrl(value, kind = 'in') {
+  const v = String(value || '').trim()
+  if (!v) return ''
+  if (/linkedin\.com/i.test(v)) return webUrl(v)
+  const path = v.replace(/^\/+/, '')
+  if (/^(in|company|pub|profile|school|sales)\//i.test(path)) return `https://www.linkedin.com/${path}`
+  if (!/[./\s]/.test(path)) return `https://www.linkedin.com/${kind}/${path}`
+  return webUrl(v)
+}
