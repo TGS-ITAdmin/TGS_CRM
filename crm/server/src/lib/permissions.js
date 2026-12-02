@@ -45,6 +45,7 @@ const PERMISSIONS = [
     group: 'Insight and administration',
     items: [
       { key: 'reports.viewTeam', label: 'See team-wide reports', description: 'Without this, reports show only that person\'s own numbers.' },
+      { key: 'reports.viewDetails', label: 'See report details (who changed what)', description: 'Click the numbers in Reports → Other work to see each change: contact, what changed, who did it and when. Does not open the Activity log page.' },
       { key: 'settings.manage', label: 'Manage settings', description: 'Company details, compliance, pipeline stages, currencies, custom fields and quote rules.' },
       { key: 'users.manage', label: 'Manage users', description: 'Add people and set what they can do. Nobody can grant a right they do not hold themselves.' },
     ],

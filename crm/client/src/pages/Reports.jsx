@@ -5,7 +5,7 @@ import { useAuth } from '../contexts/AuthContext.jsx'
 import { useToast } from '../components/Toast.jsx'
 import { Channel, Empty, Loading, Modal } from '../components/ui.jsx'
 import { CHANNEL_COLOR, Donut, FunnelChart, GroupedBars, LineChart, ValueBars } from '../components/charts.jsx'
-import { num, pct, shortDate, money, monthLabel, fullName, companyName, dueLabel } from '../components/format.js'
+import { num, pct, shortDate, dateTime, money, monthLabel, fullName, companyName, dueLabel } from '../components/format.js'
 
 const TABS = [
   { key: 'pipeline', label: 'Pipeline' },
@@ -131,7 +131,7 @@ export default function Reports() {
           ? Promise.all([
             api.reportReps({ ...range, campaign: campaign || undefined }),
             api.reportOtherWork({ ...range, campaign: campaign || undefined }),
-          ]).then(([reps, other]) => ({ ...reps, other, from: range.from, campaign: campaign || '' }))
+          ]).then(([reps, other]) => ({ ...reps, other, from: range.from, range, campaign: campaign || '' }))
           : tab === 'skipped'
           ? api.reportSkippedSteps({ ...range, campaign: campaign || undefined })
           : api.reportScoreboard({ ...range, campaign: campaign || undefined, unit: spanDays(days, custom) <= 14 ? 'day' : 'week' }),
@@ -737,7 +737,7 @@ function RepsReport({ data }) {
         </div>
       </div>
 
-      <OtherWork data={data.other} from={data.from} />
+      <OtherWork data={data.other} from={data.from} range={data.range} campaign={data.campaign} />
 
       <div className="card">
         <div className="card-head"><h2>Activity by channel</h2></div>
@@ -946,8 +946,12 @@ const OTHER_WORK_GROUPS = [
 ]
 const OW_COLS = OTHER_WORK_GROUPS.flatMap((g) => g.cols.map((c, i) => ({ key: c[0], label: c[1], tip: c[2], model: c[3], kind: c[4], start: i === 0 && !!g.title })))
 
-function OtherWork({ data, from }) {
+function OtherWork({ data, from, range, campaign }) {
   const [open, setOpen] = useState(null)
+  const { can, user: me } = useAuth()
+  // "See report details" opens the list here; it is not access to the Activity log page.
+  const canDetails = can('reports.viewDetails')
+  const isAdmin = me?.role === 'admin'
   if (!data) return null
   const rows = data.rows || []
   const sinceDays = Math.ceil((Date.now() - new Date(from).getTime()) / 86400000)
@@ -958,17 +962,17 @@ function OtherWork({ data, from }) {
   const value = (r, c) => {
     const n = r[c.key] || 0
     if (!n) return <span className="faint">0</span>
-    if (c.kind === 'part' && r.details?.[c.key]?.length) {
-      return <button className="link-button" onClick={() => setOpen({ row: r, col: c })}>{num(n)}</button>
+    if (canDetails) {
+      return <button className="link-button" title="See what was changed" onClick={() => setOpen({ row: r, col: c })}>{num(n)}</button>
     }
-    return <Link to={logLink(r.user, c.model, c.key === 'imported' ? 'Imported' : '')}>{num(n)}</Link>
+    return <span>{num(n)}</span>
   }
   return (
     <div className="card">
       <div className="card-head">
         <h2>Other work</h2>
         <span className="small faint">
-          From the Activity log · counted by contacts (an import of 30 = 30) · click a number to see what it was
+          From the Activity log · counted by contacts (an import of 30 = 30){canDetails ? ' · click a number to see each change' : ''}
           {data.campaignFiltered && ' · campaign filter: only work on that campaign’s contacts'}
         </span>
       </div>
@@ -1015,25 +1019,84 @@ function OtherWork({ data, from }) {
         </div>
       )}
       {open && (
-        <Modal title={`${open.row.name} · ${open.col.label}`} onClose={() => setOpen(null)}>
-          <div className="small faint" style={{ marginBottom: 10 }}>
-            {open.col.key === 'assignedTo' ? 'Contacts that became theirs, by previous owner.'
-              : open.col.key === 'reassignedFrom' ? 'Contacts taken off them, by new owner.'
-                : 'Each change made in this period (one contact can have more than one).'}
-          </div>
-          <table className="data">
-            <tbody>
-              {(open.row.details[open.col.key] || []).map((l) => (
-                <tr key={l.label}><td>{l.label}</td><td className="right strong">{num(l.n)}</td></tr>
-              ))}
-            </tbody>
-          </table>
-          <div style={{ marginTop: 12 }}>
-            <Link className="small" to={logLink(open.row.user, open.col.model, '')}>Open the Activity log for {open.row.name} →</Link>
-          </div>
-        </Modal>
+        <OtherWorkDetails
+          open={open}
+          range={range}
+          campaign={campaign}
+          logLink={isAdmin ? logLink(open.row.user, open.col.model, '') : null}
+          onClose={() => setOpen(null)}
+        />
       )}
     </div>
+  )
+}
+
+/* The changes behind one Other work number: contact, what changed, who, when.
+   View only. */
+function OtherWorkDetails({ open, range, campaign, logLink, onClose }) {
+  const { row, col } = open
+  const [state, setState] = useState({ loading: true })
+  useEffect(() => {
+    let live = true
+    api.reportOtherWorkEntries({ ...range, campaign: campaign || undefined, user: row.user, group: col.key })
+      .then((d) => live && setState({ loading: false, ...d }))
+      .catch((e) => live && setState({ loading: false, error: e.message }))
+    return () => { live = false }
+  }, [row.user, col.key, range?.from, range?.to, campaign])
+  const summary = row.details?.[col.key] || []
+  const intro = col.key === 'assignedTo' ? 'Contacts that became theirs, whoever did it.'
+    : col.key === 'reassignedFrom' ? 'Contacts taken off them and given to someone else, whoever did it.'
+      : 'Each change they made in this period. One contact can appear more than once.'
+  return (
+    <Modal title={`${row.name} · ${col.label}`} onClose={onClose} width="wide">
+      <div className="small faint" style={{ marginBottom: 10 }}>{intro}</div>
+      {summary.length > 0 && (
+        <div className="row" style={{ flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+          {summary.map((l) => (
+            <span key={l.label} className="pill">{l.label} <strong>{num(l.n)}</strong></span>
+          ))}
+        </div>
+      )}
+      {state.loading ? <Loading /> : state.error ? (
+        <div className="banner banner-warn"><span>⚠</span><div>{state.error}</div></div>
+      ) : state.rows.length === 0 ? (
+        <div className="small faint">Nothing to list.</div>
+      ) : (
+        <>
+          <div className="small faint" style={{ marginBottom: 6 }}>
+            {num(state.total)} change{state.total === 1 ? '' : 's'} on {num(state.contacts)} contact{state.contacts === 1 ? '' : 's'}
+            {state.truncated && ' · showing the newest 500'}
+          </div>
+          <div className="table-wrap" style={{ maxHeight: '60vh', overflow: 'auto' }}>
+            <table className="data">
+              <thead>
+                <tr><th>When</th><th>Contact</th><th>What changed</th><th>Done by</th></tr>
+              </thead>
+              <tbody>
+                {state.rows.map((e, i) => (
+                  <tr key={i}>
+                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{dateTime(e.at)}</td>
+                    <td>
+                      {e.contactId && e.contact !== 'Deleted contact'
+                        ? <Link to={`/contacts/${e.contactId}`}>{e.contact}</Link>
+                        : <span className="faint">{e.contact}</span>}
+                      {e.company && <div className="small faint">{e.company}</div>}
+                    </td>
+                    <td className="small">{e.change}</td>
+                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{e.by || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {logLink && (
+        <div style={{ marginTop: 12 }}>
+          <Link className="small" to={logLink}>Open in the Activity log (admins) →</Link>
+        </div>
+      )}
+    </Modal>
   )
 }
 

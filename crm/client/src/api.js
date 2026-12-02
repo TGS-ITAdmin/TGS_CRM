@@ -252,6 +252,7 @@ export const api = {
   reportReps: (params) => request('GET', `/api/reports/reps${qs(params)}`),
   reportTasksWorked: (params) => request('GET', `/api/reports/tasks-worked${qs(params)}`),
   reportOtherWork: (params) => request('GET', `/api/reports/other-work${qs(params)}`),
+  reportOtherWorkEntries: (params) => request('GET', `/api/reports/other-work/entries${qs(params)}`),
   reportSkippedSteps: (params) => request('GET', `/api/reports/skipped-steps${qs(params)}`),
   overdueTasks: (params) => request('GET', `/api/work/overdue${qs(params)}`),
   myContacts: (params) => request('GET', `/api/work/my-contacts${qs(params)}`),

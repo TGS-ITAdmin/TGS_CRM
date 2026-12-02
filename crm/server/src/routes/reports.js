@@ -670,7 +670,7 @@ const FIELD_LABEL = {
 }
 const BOOKKEEPING = new Set(['lastActivityAt', 'updatedAt', 'lastContactedAt', 'unsubscribeToken', 'unsubscribedAt'])
 
-async function otherWork(req, from, to) {
+async function otherWork(req, from, to, collect = null) {
   const { AuditOp, AuditChange } = require('../lib/audit')
   const { statusList, EMAIL_STATUSES, DNC_STATUSES } = require('../lib/lifecycle')
   const statusNames = new Map((await statusList()).map((x) => [x.value, x.label]))
@@ -704,7 +704,7 @@ async function otherWork(req, from, to) {
   const changes = []
   for (let i = 0; i < opIds.length; i += 2000) {
     changes.push(...await AuditChange.find({ op: { $in: opIds.slice(i, i + 2000) }, model: { $in: ['Contact', 'Enrollment'] } })
-      .select('op model action entityId fields before after').lean())
+      .select('op model action entityId fields before after at').lean())
   }
 
   // Campaign filter: that campaign's contacts and enrolments only.
@@ -728,8 +728,17 @@ async function otherWork(req, from, to) {
     if (!per.has(k)) per.set(k, Object.fromEntries(WORK_GROUPS.map((g) => [g, 0])))
     return per.get(k)
   }
+  /* With `collect` ({ user, group }), every change behind that one number is
+     also listed (newest first) for the report's detail view. */
+  const entries = []
+  let describe = null // set per change: () => { contact, change, by, at }
   const bump = (user, group) => {
     const k = String(user)
+    if (collect && describe && k === collect.user && group === collect.group) {
+      const d = describe(group)
+      // One save that changed several fields is one line.
+      if (!entries.some((e) => e.id === d.id)) entries.push(d)
+    }
     const id = `${k}|${group}|${current}`
     if (seen.has(id)) return
     seen.add(id)
@@ -747,6 +756,15 @@ async function otherWork(req, from, to) {
     if (!op) continue
     const path = op.path || ''
     current = `${c.model}:${c.entityId}`
+    describe = (group) => ({
+      id: String(c._id), at: c.at, by: op.userName || '', model: c.model, entityId: String(c.entityId),
+      contact: c.model === 'Contact' ? String(c.entityId) : String(c.after?.contact || c.before?.contact || ''),
+      enrollment: c.model === 'Enrollment' ? String(c.entityId) : null,
+      campaign: c.after?.campaign ? String(c.after.campaign) : null,
+      action: c.action, path, group,
+      fields: (c.fields || []).filter((f) => !BOOKKEEPING.has(f) && f !== 'owner'),
+      before: c.before || {}, after: c.after || {},
+    })
     if (c.model === 'Contact') {
       if (campContacts && !campContacts.has(String(c.entityId))) continue
       if (/^\/api\/contacts\/import$/.test(path)) { if (c.action !== 'delete') bump(op.user, 'imported'); continue }
@@ -785,9 +803,9 @@ async function otherWork(req, from, to) {
      "Assigned to", the old owner "Reassigned from". Each contact counts
      once per person per direction. */
   const ownerChanges = await AuditChange.find({ at: { $gte: from, $lte: to }, model: 'Contact', action: 'update', fields: 'owner' })
-    .select('op entityId before.owner after.owner').limit(50000).lean()
+    .select('op entityId before.owner after.owner at').limit(50000).lean()
   const ownerOps = new Map((await AuditOp.find({ _id: { $in: [...new Set(ownerChanges.map((c) => String(c.op)))] } })
-    .select('kind userName').lean()).map((o) => [String(o._id), o]))
+    .select('kind userName user').lean()).map((o) => [String(o._id), o]))
   const userNames = new Map()
   const ownerIds = new Set()
   for (const c of ownerChanges) { if (c.before?.owner) ownerIds.add(String(c.before.owner)); if (c.after?.owner) ownerIds.add(String(c.after.owner)) }
@@ -802,6 +820,10 @@ async function otherWork(req, from, to) {
     const toId = c.after?.owner ? String(c.after.owner) : ''
     if (fromId === toId) continue
     current = `owner:${c.entityId}`
+    describe = (group) => ({
+      id: String(c._id), at: c.at, by: op.userName || '', model: 'Contact', contact: String(c.entityId), group,
+      ownerFrom: who(fromId), ownerTo: who(toId),
+    })
     if (toId && (!onlyUser || onlyUser === toId)) {
       bump(toId, 'assignedTo')
       note(toId, 'assignedTo', `From ${who(fromId)}`)
@@ -817,8 +839,86 @@ async function otherWork(req, from, to) {
     detailOut.set(k, Object.fromEntries(Object.entries(d).map(([g, m]) => [g,
       [...m.entries()].map(([label, n]) => ({ label, n })).sort((a, b) => b.n - a.n || a.label.localeCompare(b.label))])))
   }
-  return { per, details: detailOut }
+  return { per, details: detailOut, entries, valueLabel, statusLine }
 }
+
+/* Turns a collected change into one readable line for the detail list. */
+const EDIT_GROUPS = new Set(['contactsEdited', 'edit_nameTitle', 'edit_emailPhone', 'edit_company', 'edit_linkedin', 'edit_custom', 'edit_other'])
+const STATUS_GROUPS = new Set(['statusChanged', 'status_contact', 'status_email', 'status_dnc', 'status_lostNurture'])
+function changeText(e, campaignNames, valueLabel, statusLine) {
+  const camp = (id) => campaignNames.get(String(id)) || 'a campaign'
+  if (e.group === 'assignedTo' || e.group === 'reassignedFrom') return `Owner: ${e.ownerFrom} → ${e.ownerTo}`
+  if (e.group === 'contactsCreated') return 'Contact created'
+  if (e.group === 'imported') return e.action === 'create' ? 'Imported (new contact)' : 'Updated by an import'
+  if (e.group === 'addedToCampaign') return `Added to ${camp(e.campaign)}`
+  if (e.group === 'movedRemoved') {
+    if (e.action === 'create') return `Moved into ${camp(e.campaign)}`
+    return `Taken out of ${camp(e.campaign || e.before?.campaign)}${/\/move$/.test(e.path || '') ? ' (moved)' : ''}`
+  }
+  const show = (f, v) => {
+    if (f === 'customFields') return null
+    const out = valueLabel(f, v)
+    return out
+  }
+  const fields = e.fields.filter((f) => {
+    if (e.group === 'contactsEdited') return !STATUS_PART[f]
+    if (e.group === 'statusChanged') return !!STATUS_PART[f]
+    if (EDIT_GROUPS.has(e.group)) return (EDIT_PART[f] || 'edit_other') === e.group
+    if (STATUS_GROUPS.has(e.group)) return STATUS_PART[f] === e.group
+    return true
+  })
+  return fields.map((f) => {
+    if (STATUS_PART[f]) return statusLine(f, e.before?.[f], e.after?.[f])
+    if (f === 'customFields') {
+      const keys = [...new Set([...Object.keys(e.before?.customFields || {}), ...Object.keys(e.after?.customFields || {})])]
+        .filter((k) => JSON.stringify(e.before?.customFields?.[k]) !== JSON.stringify(e.after?.customFields?.[k]))
+      return keys.length ? keys.map((k) => `${k}: ${valueLabel(k, e.before?.customFields?.[k])} → ${valueLabel(k, e.after?.customFields?.[k])}`).join('; ') : 'Custom fields'
+    }
+    return `${FIELD_LABEL[f] || f}: ${show(f, e.before?.[f])} → ${show(f, e.after?.[f])}`
+  }).join('; ') || 'Updated'
+}
+
+/* The changes behind one number in Other work. Needs "See report details"
+   (admins always have it); it does not give access to the Activity log. */
+router.get('/other-work/entries', async (req, res) => {
+  if (!req.can('reports.viewDetails')) return res.status(403).json({ error: 'You need the "See report details" permission to see this list.' })
+  if (!req.can('reports.viewTeam') && String(req.query.user) !== String(req.user._id)) {
+    return res.status(403).json({ error: 'You can only see your own details.' })
+  }
+  const group = String(req.query.group || '')
+  if (!WORK_GROUPS.includes(group)) return res.status(400).json({ error: 'Unknown column' })
+  if (!/^[0-9a-f]{24}$/i.test(String(req.query.user || ''))) return res.status(400).json({ error: 'Pick a person' })
+  const { from, to } = range(req)
+  const forUser = String(req.query.user)
+  const { entries, valueLabel, statusLine } = await otherWork(req, from, to, { user: forUser, group })
+
+  const contactIds = [...new Set(entries.map((e) => e.contact).filter((id) => /^[0-9a-f]{24}$/i.test(id)))]
+  const enrolIds = entries.filter((e) => e.enrollment && !e.contact).map((e) => e.enrollment)
+  const enrols = enrolIds.length ? await Enrollment.find({ _id: { $in: enrolIds } }).select('contact campaign').lean() : []
+  const enrolMap = new Map(enrols.map((x) => [String(x._id), x]))
+  for (const e of entries) {
+    if (!e.contact && e.enrollment && enrolMap.get(e.enrollment)) {
+      e.contact = String(enrolMap.get(e.enrollment).contact)
+      e.campaign = e.campaign || String(enrolMap.get(e.enrollment).campaign)
+    }
+  }
+  const allContactIds = [...new Set([...contactIds, ...entries.map((e) => e.contact).filter(Boolean)])]
+  const contacts = await Contact.find({ _id: { $in: allContactIds } }).select('firstName lastName companyName').lean()
+  const contactName = new Map(contacts.map((c) => [String(c._id), { name: [c.firstName, c.lastName].filter(Boolean).join(' ') || '(no name)', company: c.companyName || '' }]))
+  const campaignIds = [...new Set(entries.flatMap((e) => [e.campaign, e.before?.campaign]).filter(Boolean).map(String))]
+  const campaignNames = new Map((await Campaign.find({ _id: { $in: campaignIds } }).select('name').lean()).map((c) => [String(c._id), c.name]))
+
+  entries.sort((a, b) => new Date(b.at) - new Date(a.at))
+  const rows = entries.slice(0, 500).map((e) => ({
+    at: e.at,
+    by: e.by,
+    contactId: e.contact || null,
+    contact: contactName.get(e.contact)?.name || (e.contact ? 'Deleted contact' : '—'),
+    company: contactName.get(e.contact)?.company || '',
+    change: changeText(e, campaignNames, valueLabel, statusLine),
+  }))
+  res.json({ rows, total: entries.length, contacts: new Set(entries.map((e) => e.contact)).size, truncated: entries.length > 500 })
+})
 
 router.get('/other-work', async (req, res) => {
   if (!req.can('reports.viewTeam')) req.query.user = req.user._id.toString()
