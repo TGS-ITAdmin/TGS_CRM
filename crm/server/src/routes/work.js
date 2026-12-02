@@ -404,13 +404,26 @@ router.get('/overdue', async (req, res) => {
   let tz = req.user.timezone || 'UTC'
   try { if (req.query.tz) { new Intl.DateTimeFormat('en-US', { timeZone: String(req.query.tz) }); tz = String(req.query.tz) } } catch { /* keep own */ }
   const base = { assignedTo: user, status: 'pending', dueAt: { $lt: startOfDay(tz) } }
-  if (/^[0-9a-f]{24}$/i.test(String(req.query.campaign || ''))) base.campaign = req.query.campaign
+  // One campaign or several (comma-separated), as picked on Reports.
+  const camps = String(req.query.campaign || '').split(',').map((x) => x.trim()).filter((x) => /^[0-9a-f]{24}$/i.test(x))
+  if (camps.length) base.campaign = camps.length === 1 ? camps[0] : { $in: camps }
   // Like My Day, paused campaigns are left out unless asked for (?paused=1).
   const paused = await Campaign.find({ active: false }).distinct('_id')
   const NONE = { _id: null } // matches nothing
-  const pickedIsPaused = !!base.campaign && paused.some((id) => String(id) === String(base.campaign))
-  const live = base.campaign ? (pickedIsPaused ? NONE : {}) : (paused.length ? { campaign: { $nin: paused } } : {})
-  const inPaused = base.campaign ? (pickedIsPaused ? {} : NONE) : (paused.length ? { campaign: { $in: paused } } : NONE)
+  const pausedSet = new Set(paused.map(String))
+  let live
+  let inPaused
+  if (camps.length) {
+    // Campaigns picked on Reports: split them into live and paused ones.
+    const livePicked = camps.filter((id) => !pausedSet.has(id))
+    const pausedPicked = camps.filter((id) => pausedSet.has(id))
+    live = livePicked.length ? { campaign: { $in: livePicked } } : NONE
+    inPaused = pausedPicked.length ? { campaign: { $in: pausedPicked } } : NONE
+    delete base.campaign
+  } else {
+    live = paused.length ? { campaign: { $nin: paused } } : {}
+    inPaused = paused.length ? { campaign: { $in: paused } } : NONE
+  }
   const filter = req.query.paused === '1' ? { ...base, ...inPaused } : { ...base, ...live }
   const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 200))
   const [items, total, pausedTotal] = await Promise.all([

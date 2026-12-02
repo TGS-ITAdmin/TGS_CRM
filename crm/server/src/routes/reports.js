@@ -73,6 +73,18 @@ function withContactScope(match, contactIds) {
   return contactIds ? { ...match, contact: { $in: contactIds } } : match
 }
 
+/* Campaign filter: ?campaign=<id> or several, comma-separated. Returns the
+   ids (null = all campaigns) and a ready-made { campaign } match. */
+function campaignIdsOf(req) {
+  const ids = [...new Set(String(req.query.campaign || '').split(',').map((x) => x.trim()).filter((x) => /^[0-9a-f]{24}$/i.test(x)))]
+  return ids.length ? ids : null
+}
+function campaignMatch(req) {
+  const ids = campaignIdsOf(req)
+  if (!ids) return {}
+  return { campaign: ids.length === 1 ? oid(ids[0]) : { $in: ids.map((x) => oid(x)) } }
+}
+
 /* ==================================================================== */
 /* Skipped steps — campaign steps that produced no task or email         */
 /* ==================================================================== */
@@ -94,7 +106,7 @@ router.get('/skipped-steps', async (req, res) => {
   const { from, to } = range(req)
   const contactIds = await visibleContactIds(req)
   const match = withContactScope({ type: 'step_skipped', createdAt: { $gte: from, $lte: to } }, contactIds)
-  if (/^[0-9a-f]{24}$/i.test(String(req.query.campaign || ''))) match.campaign = oid(req.query.campaign)
+  Object.assign(match, campaignMatch(req))
   const all = await Activity.find(match).sort({ createdAt: -1 }).limit(5000)
     .populate({ path: 'contact', select: 'firstName lastName companyName company owner', populate: [{ path: 'company', select: 'name' }, { path: 'owner', select: 'name' }] })
     .populate('campaign', 'name')
@@ -335,8 +347,8 @@ const lines = (map) => [...map.values()].filter((l) => l.n > 0).sort((a, b) => (
 router.get('/channels', async (req, res) => {
   const { from, to } = range(req)
   const contactIds = await visibleContactIds(req)
-  const campaignId = /^[0-9a-f]{24}$/i.test(String(req.query.campaign || '')) ? oid(req.query.campaign) : null
-  const campaignFilter = campaignId ? { campaign: campaignId } : {}
+  const campaignFilter = campaignMatch(req)
+  const campaignId = campaignFilter.campaign || null
   const inRange = withContactScope({ createdAt: { $gte: from, $lte: to }, ...campaignFilter }, contactIds)
   const pct = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : null)
 
@@ -491,7 +503,7 @@ router.get('/channels', async (req, res) => {
   const accepted = (li.touches.get('invite_accepted')?.n || 0) + (li.notResponses.get('invite_accepted')?.n || 0)
   let connectedMatch = contactIds ? { _id: { $in: contactIds } } : {}
   if (campaignId) {
-    const inCampaign = await Enrollment.distinct('contact', { campaign: campaignId })
+    const inCampaign = await Enrollment.distinct('contact', campaignFilter)
     connectedMatch = { ...connectedMatch, _id: contactIds ? { $in: inCampaign.filter((id) => contactIds.some((c) => String(c) === String(id))) } : { $in: inCampaign } }
   }
   const connected = await linkedinConnectedCount(connectedMatch)
@@ -606,7 +618,7 @@ async function tasksWorked(req, from, to) {
 
   // Optional campaign filter: keep actions on that campaign's tasks only.
   let inCampaign = null
-  if (req.query.campaign && /^[0-9a-f]{24}$/i.test(String(req.query.campaign))) {
+  if (campaignIdsOf(req)) {
     const taskIds = []
     const enrollmentIds = []
     for (const op of ops) {
@@ -616,8 +628,8 @@ async function tasksWorked(req, from, to) {
       }
     }
     const [t, e] = await Promise.all([
-      Task.find({ _id: { $in: taskIds }, campaign: req.query.campaign }).distinct('_id'),
-      Enrollment.find({ _id: { $in: enrollmentIds }, campaign: req.query.campaign }).distinct('_id'),
+      Task.find({ _id: { $in: taskIds }, ...campaignMatch(req) }).distinct('_id'),
+      Enrollment.find({ _id: { $in: enrollmentIds }, ...campaignMatch(req) }).distinct('_id'),
     ])
     inCampaign = new Set([...t, ...e].map(String))
   }
@@ -737,11 +749,12 @@ async function otherWork(req, from, to, collect = null) {
   }
 
   // Campaign filter: that campaign's contacts and enrolments only.
-  const campaign = /^[0-9a-f]{24}$/i.test(String(req.query.campaign || '')) ? String(req.query.campaign) : null
+  const campaignSet = campaignIdsOf(req) ? new Set(campaignIdsOf(req)) : null
+  const campaign = campaignSet ? [...campaignSet].join(',') : null
   let campContacts = null
   let enrolCampaign = null
   if (campaign) {
-    campContacts = new Set((await Enrollment.distinct('contact', { campaign })).map(String))
+    campContacts = new Set((await Enrollment.distinct('contact', campaignMatch(req))).map(String))
     const enrolIds = changes.filter((c) => c.model === 'Enrollment').map((c) => c.entityId)
     enrolCampaign = new Map((await Enrollment.find({ _id: { $in: enrolIds } }).select('campaign contact').lean())
       .map((e) => [String(e._id), String(e.campaign)]))
@@ -849,7 +862,7 @@ async function otherWork(req, from, to, collect = null) {
     }
     if (c.model === 'Enrollment') {
       const camp = c.after?.campaign ? String(c.after.campaign) : enrolCampaign?.get(String(c.entityId))
-      if (campaign && camp !== campaign) continue
+      if (campaignSet && !campaignSet.has(camp)) continue
       const moving = /^\/api\/campaigns\/move$|^\/api\/campaigns\/enrollments\/[0-9a-f]{24}\/exit$/.test(path)
       if (moving) {
         // Out of one campaign (the exit) and, for a move, into another: with a
@@ -1014,7 +1027,7 @@ router.get('/reps', async (req, res) => {
   const userFilter = req.query.user ? { user: oid(req.query.user) } : {}
   // Campaign filter: activity and tasks from that campaign only. Owns and
   // Owned reached are about each person's whole book, so they are not filtered.
-  const campFilter = /^[0-9a-f]{24}$/i.test(String(req.query.campaign || '')) ? { campaign: oid(req.query.campaign) } : {}
+  const campFilter = campaignMatch(req)
 
   const users = await User.find(
     req.query.user ? { _id: req.query.user } : { active: true }
@@ -1248,7 +1261,7 @@ router.get('/scoreboard', async (req, res) => {
   const { from, to } = range(req)
   const unit = req.query.unit === 'day' ? 'day' : 'week'
   const contactIds = await visibleContactIds(req)
-  const campaignFilter = req.query.campaign ? { campaign: oid(req.query.campaign) } : {}
+  const campaignFilter = campaignMatch(req)
 
   const match = withContactScope(
     { createdAt: { $gte: from, $lte: to }, ...campaignFilter },

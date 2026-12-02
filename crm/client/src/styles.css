@@ -599,3 +599,17 @@ table.data tfoot td { font-weight: 650; background: var(--surface-2); border-bot
 .ow-table tfoot td.in-total { background: rgba(37, 99, 235, .1); }
 .ow-legend { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: rgba(37, 99, 235, .25); vertical-align: -2px; }
 .ow-bulk { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
+
+/* Reports: multi-campaign picker */
+.campaign-picker { position: relative; }
+.campaign-picker-btn { min-width: 200px; max-width: 260px; text-align: left; cursor: pointer; }
+.campaign-picker-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 14px; }
+.campaign-picker-pop {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 50; width: 360px; max-width: calc(100vw - 32px);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .25);
+}
+.campaign-picker-list { max-height: 320px; overflow: auto; }
+.campaign-picker-item { display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.campaign-picker-item:hover { background: var(--surface-2, rgba(100,116,139,.08)); }
+.campaign-picker-item span:first-of-type { flex: 1; }

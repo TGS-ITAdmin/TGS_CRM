@@ -137,7 +137,7 @@ export default function Reports() {
           ? api.reportForecast({ months: 6, tz })
           : tab === 'funnel'
           ? campaign
-            ? api.reportFunnel({ ...range, campaign })
+            ? Promise.all(campaign.split(',').map((id) => api.reportFunnel({ ...range, campaign: id }).catch(() => null)))
             : Promise.resolve(null)
           : tab === 'channels'
           ? api.reportChannels({ ...range, campaign: campaign || undefined })
@@ -199,10 +199,12 @@ export default function Reports() {
           aria-label="Timezone" onChange={(e) => set({ tz: e.target.value === DEFAULT_TZ ? '' : e.target.value })}>
           {REPORT_TZS.map((z) => <option key={z.value} value={z.value}>{z.label}</option>)}
         </select>
-        <select className="select" style={{ maxWidth: 230 }} value={campaign} onChange={(e) => set({ campaign: e.target.value })}>
-          <option value="">{tab === 'funnel' ? 'Pick a campaign…' : 'All campaigns'}</option>
-          {campaigns.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
-        </select>
+        <CampaignPicker
+          campaigns={campaigns}
+          value={campaign ? campaign.split(',') : []}
+          emptyLabel={tab === 'funnel' ? 'Pick campaigns…' : 'All campaigns'}
+          onChange={(ids) => set({ campaign: ids.join(',') })}
+        />
       </div>
 
       <ReportTz.Provider value={tz}>
@@ -296,16 +298,28 @@ function FunnelReport({ data, campaign }) {
     return (
       <div className="card">
         <Empty icon="⚑" title="Pick a campaign">
-          The funnel shows how many contacts entered each stage of one campaign, and where they dropped off.
+          The funnel shows how many contacts entered each stage of a campaign, and where they dropped off.
+          Pick one or more campaigns at the top; each gets its own funnel.
         </Empty>
       </div>
     )
   }
   if (!data) return null
+  const list = Array.isArray(data) ? data : [data]
+  return (
+    <div className="col" style={{ gap: 26 }}>
+      {list.map((d, i) => (d ? <FunnelOne key={d.campaign?._id || i} data={d} /> : null))}
+    </div>
+  )
+}
+
+/* One campaign's funnel. */
+function FunnelOne({ data }) {
+  if (!data) return null
   if (data.topOfFunnel === 0) {
     return (
       <div className="card">
-        <Empty icon="◔" title="Nobody has entered this campaign yet">
+        <Empty icon="◔" title={`Nobody has entered ${data.campaign?.name || 'this campaign'} yet`}>
           Add contacts to it and the funnel fills in as they move through.{' '}
           <Link to="/contacts">Go to contacts →</Link>
         </Empty>
@@ -1469,6 +1483,69 @@ function ForecastReport({ data }) {
           <div className="hint">{data.note}</div>
         </div>
       </div>
+    </div>
+  )
+}
+
+
+/* Campaign filter: tick one or more campaigns; a search box narrows the
+ * list and "Select all shown" ticks everything it matches. Nothing ticked
+ * = all campaigns. */
+function CampaignPicker({ campaigns, value, onChange, emptyLabel = 'All campaigns' }) {
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const box = useRef(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const close = (e) => { if (box.current && !box.current.contains(e.target)) setOpen(false) }
+    const esc = (e) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc) }
+  }, [open])
+  const picked = new Set(value)
+  const shown = campaigns.filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase()))
+  const toggle = (id) => {
+    const next = new Set(picked)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    // Keep the list's order so the address stays tidy.
+    onChange(campaigns.map((c) => c._id).filter((x) => next.has(x)))
+  }
+  const label = value.length === 0 ? emptyLabel
+    : value.length === 1 ? (campaigns.find((c) => c._id === value[0])?.name || '1 campaign')
+      : `${value.length} campaigns`
+  return (
+    <div className="campaign-picker" ref={box}>
+      <button type="button" className="select campaign-picker-btn" aria-haspopup="listbox" aria-expanded={open}
+        title={value.length > 1 ? value.map((id) => campaigns.find((c) => c._id === id)?.name).filter(Boolean).join('\n') : undefined}
+        onClick={() => setOpen((o) => !o)}>
+        <span className="campaign-picker-label">{label}</span>
+      </button>
+      {open && (
+        <div className="campaign-picker-pop" role="listbox" aria-multiselectable="true">
+          <input className="input" autoFocus placeholder="Search campaigns…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="row" style={{ gap: 6, margin: '8px 0' }}>
+            <button type="button" className="btn btn-sm" disabled={!shown.length}
+              onClick={() => onChange(campaigns.map((c) => c._id).filter((id) => picked.has(id) || shown.some((c) => c._id === id)))}>
+              Select all shown
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost" disabled={!value.length} onClick={() => onChange([])}>Clear</button>
+            <div className="spacer" />
+            <span className="small faint">{value.length ? `${value.length} picked` : 'none = all'}</span>
+          </div>
+          <div className="campaign-picker-list">
+            {shown.length === 0 && <div className="small faint" style={{ padding: 8 }}>No campaign matches “{q}”.</div>}
+            {shown.map((c) => (
+              <label key={c._id} className="campaign-picker-item">
+                <input type="checkbox" checked={picked.has(c._id)} onChange={() => toggle(c._id)} />
+                <span>{c.name}</span>
+                {c.active === false && <span className="small faint">paused</span>}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
