@@ -205,12 +205,12 @@ export const WIDGETS = {
   channel_performance: ({ data }) => {
     const labels = { linkedin: 'LinkedIn', email: 'Email', call: 'Cold call' }
     if (!data.rows.some((r) => r.touches > 0)) {
-      return <Empty icon="⇄" title="No touches logged">Complete some tasks and this fills in.</Empty>
+      return <Empty icon="⇄" title="No attempts logged">Complete some tasks and this fills in.</Empty>
     }
     return (
       <div className="table-wrap">
         <table className="data">
-          <thead><tr><th>Channel</th><th className="right">Touches</th><th className="right">Responses</th><th className="right">Rate</th></tr></thead>
+          <thead><tr><th>Channel</th><th className="right">Attempts</th><th className="right">Responses</th><th className="right">Rate</th></tr></thead>
           <tbody>
             {data.rows.map((r) => (
               <tr key={r.channel}>
@@ -249,7 +249,7 @@ export const WIDGETS = {
     return (
       <LineChart
         series={data.weeks}
-        keys={[{ key: 'touches', label: 'Touches logged', color: 'var(--accent)' }]}
+        keys={[{ key: 'touches', label: 'Attempts logged', color: 'var(--accent)' }]}
         height={160}
       />
     )

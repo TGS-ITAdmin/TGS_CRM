@@ -136,7 +136,7 @@ async function materializeStage({ enrollment, campaign, contact, stageIndex, act
     const used = Number(enrollment.touches?.[channel] || 0)
     if (cap >= 0 && used >= cap) {
       return skip(`${channel === 'call' ? 'Call' : channel === 'email' ? 'Email' : 'LinkedIn'} step skipped — ${stage.name}`,
-        `Touch cap reached: ${used} ${channel} touch${used === 1 ? '' : 'es'} already in this flow (limit ${cap})`)
+        `Attempt limit reached: ${used} ${channel} attempt${used === 1 ? '' : 's'} already in this flow (limit ${cap})`)
     }
   }
   const countTouch = () => Enrollment.updateOne({ _id: enrollment._id }, { $inc: { [`touches.${channel}`]: 1 } })

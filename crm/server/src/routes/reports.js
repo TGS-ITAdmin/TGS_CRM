@@ -10,7 +10,7 @@ async function meetingStatuses() {
 }
 const mongoose = require('mongoose')
 const {
-  Activity, Enrollment, Campaign, Contact, Deal, Task, OutboxMessage, User, Settings, CALL_OUTCOMES,
+  Activity, Enrollment, Campaign, Contact, Deal, Task, OutboxMessage, User, Settings, CustomField, CALL_OUTCOMES,
 } = require('../db')
 const { stageList } = require('../lib/deals')
 const { getSettings } = require('../lib/money')
@@ -56,7 +56,7 @@ function withContactScope(match, contactIds) {
 function skipReason(a) {
   const body = String(a.body || '')
   if (a.user) return { group: 'by_person', label: 'Skipped by a person' }
-  if (/^Touch cap reached/i.test(body)) return { group: 'touch_cap', label: `Touch cap reached (${a.channel || 'channel'})` }
+  if (/^(Touch cap|Attempt limit) reached/i.test(body)) return { group: 'touch_cap', label: `Attempt limit reached (${a.channel || 'channel'})` }
   if (/do not contact/i.test(body)) return { group: 'dnc', label: 'Contact is do-not-contact' }
   if (/^Calls blocked/i.test(body)) return { group: 'calls_blocked', label: 'Calls blocked (DNC status)' }
   if (/bounced|unsubscribed/i.test(body)) return { group: 'email_blocked', label: 'Email bounced or unsubscribed' }
@@ -214,6 +214,60 @@ router.get('/funnel', async (req, res) => {
     })),
   })
 })
+
+/* ==================================================================== */
+/* Attempts due vs completed                                             */
+/* ==================================================================== */
+/* Calls and LinkedIn tasks, and campaign emails, that were DUE in the date
+ * range, and what became of them: completed, skipped, stopped (the flow
+ * ended before the step, e.g. they replied or were moved), still open, or —
+ * emails only — failed to send. Counted per channel and per person (who
+ * completed it, otherwise who it is assigned to). Read-only. */
+async function dueBreakdown({ from, to, contactIds = null, campaignFilter = {}, userId = null }) {
+  const match = withContactScope({ dueAt: { $gte: from, $lte: to }, ...campaignFilter }, contactIds)
+  const [tasks, emails] = await Promise.all([
+    Task.find({ ...match, kind: '', channel: { $in: ['call', 'linkedin'] } }).select('channel status assignedTo completedBy').lean(),
+    OutboxMessage.find(match).select('status assignedTo sentBy').lean(),
+  ])
+  const blank = () => ({ due: 0, done: 0, skipped: 0, stopped: 0, open: 0, failed: 0 })
+  const byChannel = { linkedin: blank(), email: blank(), call: blank() }
+  const byUser = new Map()
+  const add = (channel, who, bucket) => {
+    if (userId && String(who || '') !== String(userId)) return
+    for (const t of [byChannel[channel], who ? (byUser.get(String(who)) || byUser.set(String(who), blank()).get(String(who))) : null]) {
+      if (!t) continue
+      t.due++
+      t[bucket]++
+    }
+  }
+  const TASK_BUCKET = { done: 'done', skipped: 'skipped', cancelled: 'stopped', pending: 'open' }
+  const EMAIL_BUCKET = { sent: 'done', suppressed: 'skipped', cancelled: 'stopped', queued: 'open', failed: 'failed' }
+  for (const t of tasks) add(t.channel, t.status === 'done' ? (t.completedBy || t.assignedTo) : t.assignedTo, TASK_BUCKET[t.status] || 'open')
+  for (const m of emails) add('email', m.status === 'sent' ? (m.sentBy || m.assignedTo) : m.assignedTo, EMAIL_BUCKET[m.status] || 'open')
+  return { byChannel, byUser }
+}
+
+/* Lines for a due breakdown, in a fixed order. */
+function dueLines(d) {
+  return [
+    { key: 'done', label: 'Completed', n: d.done, order: 0, tone: 'good' },
+    { key: 'skipped', label: 'Skipped', n: d.skipped, order: 1 },
+    { key: 'stopped', label: 'Stopped (flow ended first)', n: d.stopped, order: 2, tone: 'faint' },
+    { key: 'open', label: 'Still open', n: d.open, order: 3, tone: d.open ? 'bad' : '' },
+    { key: 'failed', label: 'Failed to send', n: d.failed, order: 4 },
+  ].filter((l) => l.n > 0)
+}
+
+/* "LinkedIn connected = Yes" lives in a contact custom field (set when an
+ * invite is accepted, by import or by hand). Returns null when there is no
+ * such field. */
+async function linkedinConnectedCount(contactMatch) {
+  const defs = await CustomField.find({ object: 'contact' }).select('key label').lean()
+  const def = defs.find((d) => /linked\s*in.*connect/i.test(d.key) || /linked\s*in.*connect/i.test(d.label || ''))
+  if (!def) return null
+  const yes = [true, 'Yes', 'yes', 'YES', 'Y', 'y', 'true', 'True', '1', 1]
+  return Contact.countDocuments({ ...contactMatch, [`customFields.${def.key}`]: { $in: yes } })
+}
 
 /* ==================================================================== */
 /* 2. Channels — totals per channel, each broken down by its statuses    */
@@ -402,6 +456,20 @@ router.get('/channels', async (req, res) => {
   const total = (m) => [...m.values()].reduce((a, l) => a + l.n, 0)
   const CH_LABEL = { linkedin: 'LinkedIn', email: 'Email', call: 'Call' }
 
+  /* Attempts due in the range and what became of them. */
+  const due = await dueBreakdown({ from, to, contactIds, campaignFilter })
+
+  /* LinkedIn: connections accepted in the range (from the task outcome or a
+     logged reply), and contacts marked LinkedIn connected = Yes, all time. */
+  const li = cards.linkedin
+  const accepted = (li.touches.get('invite_accepted')?.n || 0) + (li.notResponses.get('invite_accepted')?.n || 0)
+  let connectedMatch = contactIds ? { _id: { $in: contactIds } } : {}
+  if (campaignId) {
+    const inCampaign = await Enrollment.distinct('contact', { campaign: campaignId })
+    connectedMatch = { ...connectedMatch, _id: contactIds ? { $in: inCampaign.filter((id) => contactIds.some((c) => String(c) === String(id))) } : { $in: inCampaign } }
+  }
+  const connected = await linkedinConnectedCount(connectedMatch)
+
   const rows = []
   for (const ch of OUTREACH) {
     const c = cards[ch]
@@ -417,6 +485,11 @@ router.get('/channels', async (req, res) => {
       touchesPerMeeting: meetings ? Math.round((c.touchN / meetings) * 10) / 10 : null,
       openWork: { n: total(openWork[ch]), unclaimed: unclaimed[ch], lines: lines(openWork[ch]) },
       skipped: { n: total(skipped[ch]), lines: lines(skipped[ch]) },
+      due: { n: due.byChannel[ch].due, done: due.byChannel[ch].done, lines: dueLines(due.byChannel[ch]) },
+      ...(ch === 'linkedin' ? {
+        accepted: { n: accepted, rate: pct(accepted, c.touchN) },
+        connected: { n: connected, missingField: connected === null },
+      } : {}),
     })
   }
 
@@ -439,13 +512,18 @@ router.get('/channels', async (req, res) => {
     meetings: allMeetings,
     meetingLines: [
       ...perChannel((r) => r.meetings),
-      ...(meetingsBy.unattributed ? [{ key: 'unattributed', label: 'No touch before it', n: meetingsBy.unattributed, order: 9 }] : []),
+      ...(meetingsBy.unattributed ? [{ key: 'unattributed', label: 'No attempt before it', n: meetingsBy.unattributed, order: 9 }] : []),
     ],
     responseRate: pct(allResponses, allTouches),
     meetingRate: pct(allMeetings, allIds.length),
     touchesPerMeeting: allMeetings ? Math.round((allTouches / allMeetings) * 10) / 10 : null,
     openWork: { n: total(allOpen), unclaimed: OUTREACH.reduce((a, ch) => a + unclaimed[ch], 0), lines: lines(allOpen) },
     skipped: { n: total(skipped.all), lines: lines(skipped.all) },
+    due: (() => {
+      const d = { due: 0, done: 0, skipped: 0, stopped: 0, open: 0, failed: 0 }
+      for (const ch of OUTREACH) for (const k of Object.keys(d)) d[k] += due.byChannel[ch][k]
+      return { n: d.due, done: d.done, lines: dueLines(d) }
+    })(),
   }
 
   const sc = cards.scrape
@@ -464,7 +542,7 @@ router.get('/channels', async (req, res) => {
     scrape,
     unattributedMeetings: meetingsBy.unattributed,
     note:
-      'Calls count any conversation as a response (Connected, Callback requested, Meeting booked, Not interested, Not now); LinkedIn and email count a reply from a person. Meetings go to the last touch before the booking. Open work is what is waiting right now.',
+      'Attempts are calls, LinkedIn tasks and emails completed in the range. "Attempts due" are the ones that were due in the range and what became of them. Calls count any conversation as a response (Connected, Callback requested, Meeting booked, Not interested, Not now); LinkedIn and email count a reply from a person. Meetings go to the last attempt before the booking. Open work is what is waiting right now.',
   })
 })
 
@@ -891,8 +969,9 @@ router.get('/reps', async (req, res) => {
   const resultsBy = new Map()
   for (const { _id: g, n } of resultRows) {
     const k = String(g.user)
-    const r = resultsBy.get(k) || { responses: 0, positive: 0, full: 0, partly: 0, none: 0 }
+    const r = resultsBy.get(k) || { responses: 0, positive: 0, full: 0, partly: 0, none: 0, accepted: 0 }
     resultsBy.set(k, r)
+    if ((g.type === 'linkedin_action' && g.outcome === 'invite_accepted') || (g.type === 'reply_logged' && g.replyType === 'invite_accepted')) r.accepted += n
     if (g.type === 'lead_scraped') {
       if (g.outcome === 'found') r.full += n
       else if (g.outcome === 'partly_found') r.partly += n
@@ -907,6 +986,9 @@ router.get('/reps', async (req, res) => {
     r.responses += n
     if (POSITIVE_REPLY.has(key)) r.positive += n
   }
+
+  // Attempts due in the range per person, and what became of them.
+  const dueBy = (await dueBreakdown({ from, to, campaignFilter: campFilter, userId: req.query.user || null })).byUser
 
   /* Open tasks assigned to each person right now, split like My Day:
      overdue, due today, upcoming — and those on paused campaigns. */
@@ -972,6 +1054,8 @@ router.get('/reps', async (req, res) => {
       scrapedPartly: resultsBy.get(key)?.partly || 0,
       scrapedNone: resultsBy.get(key)?.none || 0,
       open: openBy.get(key) || { total: 0, overdue: 0, today: 0, upcoming: 0, paused: 0 },
+      due: dueBy.get(key) || { due: 0, done: 0, skipped: 0, stopped: 0, open: 0, failed: 0 },
+      linkedinAccepted: resultsBy.get(key)?.accepted || 0,
       dealsWon: wonBy.get(key) || 0,
       dealsLost: lostBy.get(key) || 0,
       wonValueUsd: wonValueBy.get(key) || 0,
@@ -1323,11 +1407,15 @@ router.get('/summary', async (req, res) => {
 
   const settings = await getSettings()
   const r2 = (n) => Math.round((n || 0) * 100) / 100
+  // Attempts due in the range (calls, LinkedIn, emails) and how many were completed.
+  const dueAll = Object.values((await dueBreakdown({ from, to, contactIds })).byChannel)
+    .reduce((t, d) => ({ due: t.due + d.due, done: t.done + d.done }), { due: 0, done: 0 })
 
   res.json({
     range: { from, to },
     reportingCurrency: settings.reportingCurrency || 'USD',
     totalContacts, newContacts, activeEnrollments, touches, meetings, doNotContact: dnc,
+    attemptsDue: dueAll.due, attemptsCompleted: dueAll.done,
     pipeline: {
       openCount: openDeals[0]?.count || 0,
       tcvUsd: r2(openDeals[0]?.tcvUsd),

@@ -216,7 +216,7 @@ export default function CampaignEditor() {
               <label className="row small" style={{ marginTop: 8 }}>
                 <input type="checkbox" className="checkbox" checked={campaign.cold === true}
                   onChange={(e) => patch((c) => { c.cold = e.target.checked; return c })} />
-                Cold flow (F1–F3) — no email or call steps until the compliance sign-off is recorded, and touch
+                Cold flow (F1–F3) — no email or call steps until the compliance sign-off is recorded, and attempt
                 caps apply (set both in Settings → Outreach rules).
               </label>
             )}
