@@ -94,7 +94,7 @@ function campaignMatch(req) {
 function skipReason(a) {
   const body = String(a.body || '')
   if (a.user) return { group: 'by_person', label: 'Skipped by a person' }
-  if (/^(Touch cap|Attempt limit) reached/i.test(body)) return { group: 'touch_cap', label: `Attempt limit reached (${a.channel || 'channel'})` }
+  if (/^(Touch cap|Attempt limit|Outreach limit) reached/i.test(body)) return { group: 'touch_cap', label: `Outreach limit reached (${a.channel || 'channel'})` }
   if (/do not contact/i.test(body)) return { group: 'dnc', label: 'Contact is do-not-contact' }
   if (/^Calls blocked/i.test(body)) return { group: 'calls_blocked', label: 'Calls blocked (DNC status)' }
   if (/bounced|unsubscribed/i.test(body)) return { group: 'email_blocked', label: 'Email bounced or unsubscribed' }
@@ -288,10 +288,10 @@ async function dueBreakdown({ from, to, contactIds = null, campaignFilter = {}, 
 /* Lines for a due breakdown, in a fixed order. */
 function dueLines(d) {
   return [
-    { key: 'done', label: 'Completed', n: d.done, order: 0, tone: 'good' },
+    { key: 'done', label: 'Done', n: d.done, order: 0, tone: 'good' },
     { key: 'skipped', label: 'Skipped', n: d.skipped, order: 1 },
     { key: 'stopped', label: 'Stopped (flow ended first)', n: d.stopped, order: 2, tone: 'faint' },
-    { key: 'open', label: 'Still open', n: d.open, order: 3, tone: d.open ? 'bad' : '' },
+    { key: 'open', label: 'Not done yet', n: d.open, order: 3, tone: d.open ? 'bad' : '' },
     { key: 'failed', label: 'Failed to send', n: d.failed, order: 4 },
   ].filter((l) => l.n > 0)
 }
@@ -550,7 +550,7 @@ router.get('/channels', async (req, res) => {
     meetings: allMeetings,
     meetingLines: [
       ...perChannel((r) => r.meetings),
-      ...(meetingsBy.unattributed ? [{ key: 'unattributed', label: 'No attempt before it', n: meetingsBy.unattributed, order: 9 }] : []),
+      ...(meetingsBy.unattributed ? [{ key: 'unattributed', label: 'No outreach before it', n: meetingsBy.unattributed, order: 9 }] : []),
     ],
     responseRate: pct(allResponses, allTouches),
     meetingRate: pct(allMeetings, allIds.length),
@@ -580,7 +580,7 @@ router.get('/channels', async (req, res) => {
     scrape,
     unattributedMeetings: meetingsBy.unattributed,
     note:
-      'Attempts are calls, LinkedIn tasks and emails completed in the range. "Attempts due" are the ones that were due in the range and what became of them. Calls count any conversation as a response (Connected, Callback requested, Meeting booked, Not interested, Not now); LinkedIn and email count a reply from a person. Meetings go to the last attempt before the booking. Open work is what is waiting right now.',
+      'Outreach done = calls made, LinkedIn tasks done and emails sent in the range. Outreach due = the ones scheduled in the range and what became of them. Calls count any conversation as a response (Connected, Callback requested, Meeting booked, Not interested, Not now); LinkedIn and email count a reply from a person. Meetings go to the last attempt before the booking. Open work is what is waiting right now.',
   })
 })
 

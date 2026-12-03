@@ -653,7 +653,7 @@ function OutreachRules() {
       <div className="card">
         <div className="card-head"><h2>Limits (G9, G10)</h2></div>
         <div className="card-body">
-          <label className="label">Attempt limits per contact, per cold flow</label>
+          <label className="label">Outreach limits per contact, per cold flow</label>
           <div className="grid grid-3" style={{ maxWidth: 480 }}>
             {['email', 'call', 'linkedin'].map((k) => (
               <div className="field" key={k}>

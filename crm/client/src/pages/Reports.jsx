@@ -222,13 +222,13 @@ export default function Reports() {
               <div className="stat-sub">active enrollments</div>
             </div>
             <div className="stat">
-              <div className="stat-label">Attempts</div>
+              <div className="stat-label">Outreach done</div>
               <div className="stat-value">{num(summary.touches)}</div>
               <div className="stat-sub">
                 emails, messages and calls
                 {summary.attemptsDue !== undefined && (
-                  <div title="Calls, LinkedIn tasks and emails that were due in this range, and how many of them were completed">
-                    <strong>{num(summary.attemptsCompleted)}</strong> completed of {num(summary.attemptsDue)} due
+                  <div title="Outreach due: calls, LinkedIn tasks and emails scheduled in this range, and how many of them were done">
+                    Outreach due: <strong>{num(summary.attemptsCompleted)}</strong> done of {num(summary.attemptsDue)}
                     {summary.attemptsDue > 0 && <> · {pct(Math.round((summary.attemptsCompleted / summary.attemptsDue) * 1000) / 10)}</>}
                   </div>
                 )}
@@ -256,7 +256,7 @@ export default function Reports() {
               <div className="stat-value" style={{ color: 'var(--ok)' }}>{num(summary.meetings)}</div>
               <div className="stat-sub">
                 {summary.touches > 0 && summary.meetings > 0
-                  ? `${Math.round(summary.touches / summary.meetings)} attempts each`
+                  ? `${Math.round(summary.touches / summary.meetings)} outreach each`
                   : 'none yet'}
               </div>
             </div>
@@ -438,7 +438,7 @@ function ChannelsReport({ data }) {
           <div>
             <strong>{best.channel === 'call' ? 'Cold calling' : best.channel === 'email' ? 'Email' : 'LinkedIn'}</strong>{' '}
             is converting best right now — {pct(best.meetingRate)} of contacts reached booked a meeting, at{' '}
-            {best.touchesPerMeeting} attempts per meeting.
+            {best.touchesPerMeeting} outreach per meeting.
           </div>
         </div>
       )}
@@ -459,7 +459,7 @@ function ChannelsReport({ data }) {
               touches: r.touches.n, responses: r.responses.n, meetings: r.meetings,
             }))}
             bars={[
-              { key: 'touches', label: 'Attempts', color: 'var(--border-strong)' },
+              { key: 'touches', label: 'Outreach done', color: 'var(--border-strong)' },
               { key: 'responses', label: 'Responses', color: 'var(--accent)' },
               { key: 'meetings', label: 'Meetings', color: 'var(--ok)' },
             ]}
@@ -519,15 +519,15 @@ function ChannelCard({ r, title, sub }) {
           <div className="stat-label">Meetings booked</div>
         </div>
         <div className="small faint" style={{ marginBottom: 6 }}>
-          Response rate {pct(r.responseRate)} · Meeting rate {pct(r.meetingRate)} · {r.touchesPerMeeting ?? '—'} attempts per meeting
+          Response rate {pct(r.responseRate)} · Meeting rate {pct(r.meetingRate)} · {r.touchesPerMeeting ?? '—'} outreach per meeting
         </div>
         {r.meetingLines && r.meetingLines.length > 0 && (
           <TotalBlock label="Meetings by channel" n={r.meetings} lines={r.meetingLines} />
         )}
-        <TotalBlock label="Attempts" n={r.touches.n} lines={r.touches.lines} notCounted={r.touches.notCounted} />
+        <TotalBlock label="Outreach done" n={r.touches.n} lines={r.touches.lines} notCounted={r.touches.notCounted} />
         {r.due && (
           <TotalBlock
-            label="Attempts due in range"
+            label="Outreach due (in range)"
             n={r.due.n}
             lines={r.due.lines}
             empty="Nothing was due"
@@ -541,7 +541,7 @@ function ChannelCard({ r, title, sub }) {
             empty=""
             after={(
               <>
-                <div className="ch-line"><span className="ch-line-label" title="Accepted ÷ LinkedIn attempts in this range">acceptance rate</span><span className="ch-line-n">{pct(r.accepted.rate)}</span></div>
+                <div className="ch-line"><span className="ch-line-label" title="Accepted ÷ LinkedIn tasks done in this range">acceptance rate</span><span className="ch-line-n">{pct(r.accepted.rate)}</span></div>
                 <div className="ch-line" title="Contacts whose LinkedIn connected field is Yes: set when an invite is accepted, by import or by hand. Not filtered by date.">
                   <span className="ch-line-label">contacts LinkedIn connected (all time)</span>
                   <span className="ch-line-n strong">{r.connected.missingField ? '—' : num(r.connected.n)}</span>
@@ -583,7 +583,7 @@ function ScrapeCard({ r }) {
       <div className="card-head">
         <Channel value="scrape" />
         <div className="spacer" />
-        <span className="small faint">not an outreach attempt</span>
+        <span className="small faint">not counted as outreach</span>
       </div>
       <div className="card-body">
         <div className="row" style={{ alignItems: 'baseline', gap: 8 }}>
@@ -608,33 +608,33 @@ const share = (a, b) => (b ? pct(Math.round((a / b) * 1000) / 10) : '—')
  * `sum` says how the Team total row adds it up (false = leave blank). */
 function repGroups(setOverdueFor) {
   return [
-    { title: 'Attempts', hint: 'In the date range', cols: [
-      { label: 'Attempts', total: true, title: 'All attempts completed in the range: LinkedIn tasks done + emails sent + calls logged', v: (r) => r.touches },
-      { label: 'LinkedIn', v: (r) => r.byChannel.linkedin },
-      { label: 'Email', v: (r) => r.byChannel.email },
-      { label: 'Calls', v: (r) => r.byChannel.call },
+    { title: 'Outreach done', hint: 'In the date range', cols: [
+      { label: 'Total', total: true, title: 'Outreach this person completed in the range, wherever it was scheduled: LinkedIn tasks done + emails sent + calls made', v: (r) => r.touches },
+      { label: 'LinkedIn tasks done', title: 'LinkedIn tasks this person marked done', v: (r) => r.byChannel.linkedin },
+      { label: 'Emails sent', title: 'Emails this person sent from Ready to Send', v: (r) => r.byChannel.email },
+      { label: 'Calls made', title: 'Calls this person logged with a result (any result, incl. No answer)', v: (r) => r.byChannel.call },
     ] },
-    { title: 'Attempts due', hint: 'In the date range', cols: [
+    { title: 'Outreach due', hint: 'In the date range', cols: [
       { label: 'Due', total: true, title: 'Calls, LinkedIn tasks and emails that were due in the range (by who completed them, otherwise who they are assigned to)', v: (r) => r.due?.due || 0 },
-      { label: 'Completed', v: (r) => r.due?.done || 0, color: (r) => (r.due?.done ? 'var(--ok)' : undefined) },
+      { label: 'Done', title: 'Of the outreach due in the range, how much was done', v: (r) => r.due?.done || 0, color: (r) => (r.due?.done ? 'var(--ok)' : undefined) },
       { label: 'Skipped', v: (r) => r.due?.skipped || 0 },
       { label: 'Stopped', title: 'The flow ended before this step (they replied, were moved, removed…)', v: (r) => r.due?.stopped || 0 },
-      { label: 'Still open', title: 'Not done yet: overdue or due later today', v: (r) => r.due?.open || 0, color: (r) => (r.due?.open ? 'var(--danger)' : undefined) },
-      { label: 'Done %', title: 'Completed ÷ due', v: (r) => r.due?.done || 0, show: (r) => share(r.due?.done || 0, r.due?.due || 0), sum: (rows, s) => share(s((r) => r.due?.done), s((r) => r.due?.due)) },
+      { label: 'Not done yet', title: 'Still waiting: overdue, or due later today', v: (r) => r.due?.open || 0, color: (r) => (r.due?.open ? 'var(--danger)' : undefined) },
+      { label: 'Done %', title: 'Done ÷ due', v: (r) => r.due?.done || 0, show: (r) => share(r.due?.done || 0, r.due?.due || 0), sum: (rows, s) => share(s((r) => r.due?.done), s((r) => r.due?.due)) },
     ] },
     { title: 'LinkedIn connections', cols: [
       { label: 'Accepted', total: true, title: 'Connection invites accepted (logged on a LinkedIn task or as a reply) in the date range', v: (r) => r.linkedinAccepted || 0 },
-      { label: 'Accept rate', title: 'Accepted ÷ LinkedIn attempts', v: (r) => r.linkedinAccepted || 0, show: (r) => share(r.linkedinAccepted || 0, r.byChannel.linkedin), sum: (rows, s) => share(s((r) => r.linkedinAccepted), s((r) => r.byChannel.linkedin)) },
+      { label: 'Accept rate', title: 'Accepted ÷ LinkedIn tasks done', v: (r) => r.linkedinAccepted || 0, show: (r) => share(r.linkedinAccepted || 0, r.byChannel.linkedin), sum: (rows, s) => share(s((r) => r.linkedinAccepted), s((r) => r.byChannel.linkedin)) },
     ] },
     { title: 'Responses', cols: [
       { label: 'Responses', total: true, title: 'A call conversation (Connected, Callback, Meeting booked, Not interested, Not now), or a LinkedIn / email reply from a person', v: (r) => r.responses || 0 },
       { label: 'Positive', title: 'Connected, Callback requested, Meeting booked, Positive reply, Replied positive', v: (r) => r.responsesPositive || 0 },
       { label: 'Other', title: 'Not interested, Not now, questions and other replies', v: (r) => (r.responses || 0) - (r.responsesPositive || 0) },
-      { label: 'Rate', title: 'Responses ÷ attempts', v: (r) => r.responses || 0, show: (r) => share(r.responses || 0, r.touches), sum: (rows, s) => share(s((r) => r.responses), s((r) => r.touches)) },
+      { label: 'Rate', title: 'Responses ÷ outreach done', v: (r) => r.responses || 0, show: (r) => share(r.responses || 0, r.touches), sum: (rows, s) => share(s((r) => r.responses), s((r) => r.touches)) },
     ] },
     { title: 'Meetings', cols: [
       { label: 'Meetings', total: true, title: 'Contacts moved to Meeting booked by this person', v: (r) => r.meetingsBooked, color: (r) => (r.meetingsBooked ? 'var(--ok)' : undefined) },
-      { label: 'Contacts reached', title: 'Different contacts this person made an attempt on', v: (r) => r.contactsTouched, sum: false },
+      { label: 'Contacts reached', title: 'Different contacts this person did outreach to', v: (r) => r.contactsTouched, sum: false },
       { label: 'Conv.', title: 'Meetings ÷ contacts reached', v: (r) => r.conversionRate, show: (r) => pct(r.conversionRate), sum: false },
     ] },
     { title: 'Tasks worked', cols: [
@@ -680,7 +680,7 @@ function repGroups(setOverdueFor) {
       { label: 'Reached', title: 'Of the contacts they own, how many anyone on the team has reached so far', v: (r) => r.ownedReached || 0,
         show: (r) => <>{num(r.ownedReached || 0)} <span className="faint">· {share(r.ownedReached || 0, r.contactsOwned)}</span></>,
         sum: (rows, s) => <>{num(s((r) => r.ownedReached))} <span className="faint">· {share(s((r) => r.ownedReached), s((r) => r.contactsOwned))}</span></> },
-      { label: 'Not reached', title: 'Owned contacts nobody has made an attempt on yet', v: (r) => Math.max(0, (r.contactsOwned || 0) - (r.ownedReached || 0)) },
+      { label: 'Not reached', title: 'Owned contacts nobody has done outreach to yet', v: (r) => Math.max(0, (r.contactsOwned || 0) - (r.ownedReached || 0)) },
     ] },
   ]
 }
@@ -798,7 +798,7 @@ function RepsReport({ data }) {
  * leaves the contact waiting out that step's time, then moving on — so from
  * the rep's side the task "never showed up". */
 const SKIP_HELP = {
-  touch_cap: 'Cold campaigns allow only so many attempts per channel per contact. Raise the limit in Settings → Global rules, or untick Cold on the campaign.',
+  touch_cap: 'Cold campaigns allow only so much outreach per channel per contact. Raise the limit in Settings → Global rules, or untick Cold on the campaign.',
   dnc: 'The contact is flagged do not contact, so every step is skipped.',
   calls_blocked: 'Call steps are skipped while the DNC status is anything but Clear.',
   email_blocked: 'Email steps are skipped (or swapped to a call/LinkedIn task) when the address bounced or unsubscribed.',
@@ -1169,7 +1169,7 @@ function Scoreboard({ data }) {
             series={data.series}
             keys={[
               { key: 'added', label: 'Contacts added to campaigns', color: 'var(--text-faint)' },
-              { key: 'touches', label: 'Attempts', color: 'var(--accent)' },
+              { key: 'touches', label: 'Outreach done', color: 'var(--accent)' },
               { key: 'replies', label: 'Replies', color: 'var(--email)' },
               { key: 'meetings', label: 'Meetings booked', color: 'var(--ok)' },
               { key: 'won', label: 'Won', color: 'var(--warn)' },
