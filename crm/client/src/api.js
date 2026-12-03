@@ -227,6 +227,7 @@ export const api = {
 
   // work
   myDay: () => request('GET', '/api/work/my-day'),
+  workCounts: (params) => request('GET', `/api/work/counts${qs(params)}`),
   listTasks: (params) => request('GET', `/api/work/tasks${qs(params)}`),
   callList: (params) => request('GET', `/api/work/call-list${qs(params)}`),
   completeTask: (id, body) => request('POST', `/api/work/tasks/${id}/complete`, body),

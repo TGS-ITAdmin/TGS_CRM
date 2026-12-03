@@ -60,6 +60,8 @@ const auditOpSchema = new Schema(
   { collection: 'audit_ops' }
 )
 auditOpSchema.index({ at: 1 }, { expireAfterSeconds: RETAIN_SECONDS, name: 'audit_ops_ttl' })
+// Reports (Other work, Tasks worked) and My Day's My contacts look up one person's actions in a period.
+auditOpSchema.index({ user: 1, at: -1 })
 
 const auditChangeSchema = new Schema(
   {
@@ -77,6 +79,8 @@ const auditChangeSchema = new Schema(
   { collection: 'audit_changes', minimize: false }
 )
 auditChangeSchema.index({ model: 1, entityId: 1, at: -1 })
+// My contacts → "Reassigned to me": owner changes that handed a contact to someone.
+auditChangeSchema.index({ 'after.owner': 1, at: -1 }, { sparse: true })
 auditChangeSchema.index({ at: 1 }, { expireAfterSeconds: RETAIN_SECONDS, name: 'audit_changes_ttl' })
 
 const AuditOp = mongoose.models.AuditOp || mongoose.model('AuditOp', auditOpSchema)

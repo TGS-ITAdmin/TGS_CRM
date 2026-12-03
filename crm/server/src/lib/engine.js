@@ -806,8 +806,18 @@ async function runDueEnrollments({ limit = 500, now = new Date() } = {}) {
 
   // Contacts waiting on their step's work, whose work has since been closed.
   const waiting = await Enrollment.find({ status: 'active', heldForWork: true, dueAt: null, ...notPaused }).limit(2000)
+  // Which of them still have open work on their step: two lookups for all of
+  // them (same rule as hasOpenStageWork), not two per contact.
   const ready = []
-  for (const e of waiting) if (!(await hasOpenStageWork(e))) ready.push(e)
+  if (waiting.length) {
+    const ids = waiting.map((e) => e._id)
+    const [openTasks, openEmails] = await Promise.all([
+      Task.find({ enrollment: { $in: ids }, status: 'pending', kind: { $in: ['', null] } }).select('enrollment stageIndex').lean(),
+      OutboxMessage.find({ enrollment: { $in: ids }, status: { $in: ['queued', 'failed'] } }).select('enrollment stageIndex').lean(),
+    ])
+    const busy = new Set([...openTasks, ...openEmails].map((w) => `${w.enrollment}|${w.stageIndex}`))
+    for (const e of waiting) if (!busy.has(`${e._id}|${e.currentStageIndex ?? 0}`)) ready.push(e)
+  }
 
   const due = await Enrollment.find({
     status: 'active',

@@ -115,6 +115,40 @@ router.get('/my-day', async (req, res) => {
   })
 })
 
+/* ---- Sidebar badges ----
+ * The same counts as My Day, without loading any task lists, for the badge
+ * refresh every open tab does once a minute. With ?due=1 it also returns the
+ * ids and titles of tasks due by today (no contacts), for browser
+ * notifications. Read-only. */
+router.get('/counts', async (req, res) => {
+  const tz = req.user.timezone || 'UTC'
+  const dayStart = startOfDay(tz)
+  const dayEnd = endOfDay(tz)
+  const scope = assignedScope(req)
+  const live = await notPaused()
+  const overdueFilter = { ...scope, ...live, status: 'pending', dueAt: { $lt: dayStart } }
+  const todayFilter = { ...scope, ...live, status: 'pending', dueAt: { $gte: dayStart, $lt: dayEnd } }
+  const R = await rules.getRules()
+  const cutoff = rules.escalationCutoff(new Date(), R)
+  const [overdue, escalated, dueToday, awaitingApproval, completedToday, quotesPendingApproval, due] = await Promise.all([
+    Task.countDocuments(overdueFilter),
+    Task.countDocuments({ ...overdueFilter, dueAt: { $lt: cutoff < dayStart ? cutoff : dayStart } }),
+    Task.countDocuments(todayFilter),
+    OutboxMessage.countDocuments({ ...scope, ...live, status: 'queued' }),
+    Task.countDocuments({ ...scope, status: 'done', completedAt: { $gte: dayStart } }),
+    req.can('quotes.approve')
+      ? Quote.countDocuments({ status: 'pending_approval' })
+      : Quote.countDocuments({ status: 'pending_approval', owner: req.user._id }),
+    req.query.due === '1'
+      ? Task.find({ ...scope, ...live, status: 'pending', dueAt: { $lt: dayEnd } }).sort({ dueAt: 1 }).limit(200).select('title dueAt').lean()
+      : Promise.resolve(null),
+  ])
+  res.json({
+    counts: { overdue, escalated: Math.min(escalated, overdue), dueToday, awaitingApproval, completedToday, quotesPendingApproval },
+    ...(due ? { due } : {}),
+  })
+})
+
 /* ---- Waiting on a reply ----
  * Email and LinkedIn steps that went out before today, where the contact is
  * still on that stage and no reply has been logged since. Reps log the
@@ -363,9 +397,13 @@ router.get('/my-contacts', async (req, res) => {
       put('removed', e.contact, c.at, `Taken out of ${e.campaign?.name || 'a campaign'}`)
     }
   }
+  // Who made each hand-over: one lookup for all of them, not one per contact.
+  const handOps = new Map((await AuditOp.find({ _id: { $in: [...new Set(handedToMe.map((c) => String(c.op)))] } })
+    .select('userName').lean()).map((o) => [String(o._id), o]))
   for (const c of handedToMe.sort((a, b) => b.at - a.at)) {
     if (String(c.before?.owner || '') === String(me)) continue
-    const op = await AuditOp.findById(c.op).select('userName').lean()
+    if (boxes.reassignedIn.has(String(c.entityId))) continue // newest already shown
+    const op = handOps.get(String(c.op))
     put('reassignedIn', c.entityId, c.at, `From ${await personName(c.before?.owner)}${op?.userName ? ` (by ${op.userName})` : ''}`)
   }
 

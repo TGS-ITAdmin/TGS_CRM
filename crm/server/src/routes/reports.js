@@ -440,14 +440,33 @@ router.get('/channels', async (req, res) => {
     $or: [{ 'meta.to': { $in: await meetingStatuses() } }, { outcome: 'meeting_booked' }],
   }).select('contact createdAt channel outcome').sort({ createdAt: 1 }).lean()
   const meetingsBy = { linkedin: 0, email: 0, call: 0, unattributed: 0 }
+  // First booking per contact. Those not booked on a call need the last
+  // outreach before the booking: fetched for all of them in ONE query.
+  const firstBooking = []
   const seenContact = new Set()
   for (const b of bookings) {
     const key = String(b.contact)
     if (seenContact.has(key)) continue
     seenContact.add(key)
+    firstBooking.push(b)
+  }
+  const needTouch = firstBooking.filter((b) => !(b.outcome === 'meeting_booked' && b.channel))
+  const touchesBy = new Map()
+  if (needTouch.length) {
+    const latest = new Date(Math.max(...needTouch.map((b) => new Date(b.createdAt).getTime())))
+    const priorTouches = await Activity.find({ contact: { $in: needTouch.map((b) => b.contact) }, type: { $in: TOUCH_TYPES }, createdAt: { $lte: latest } })
+      .select('contact channel createdAt').sort({ createdAt: 1 }).lean()
+    for (const t of priorTouches) {
+      const k = String(t.contact)
+      if (!touchesBy.has(k)) touchesBy.set(k, [])
+      touchesBy.get(k).push(t)
+    }
+  }
+  for (const b of firstBooking) {
     if (b.outcome === 'meeting_booked' && b.channel) { meetingsBy[b.channel] = (meetingsBy[b.channel] || 0) + 1; continue }
-    const lastTouch = await Activity.findOne({ contact: b.contact, type: { $in: TOUCH_TYPES }, createdAt: { $lte: b.createdAt } })
-      .sort({ createdAt: -1 }).select('channel').lean()
+    const list = touchesBy.get(String(b.contact)) || []
+    let lastTouch = null
+    for (const t of list) { if (new Date(t.createdAt) <= new Date(b.createdAt)) lastTouch = t; else break }
     if (lastTouch?.channel && meetingsBy[lastTouch.channel] !== undefined) meetingsBy[lastTouch.channel] += 1
     else meetingsBy.unattributed += 1
   }
