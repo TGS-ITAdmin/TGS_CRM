@@ -8,6 +8,15 @@ import CampaignSelect, { CampaignChoiceHint } from './CampaignSelect.jsx'
 import { ConfirmNext, NextStepBox, OutcomeFields, useOutcomePreview } from './OutcomeBits.jsx'
 import { fullName, companyName, dueLabel, isOverdue, linkedinUrl } from './format.js'
 
+const SNOOZE_OPTIONS = [
+  { days: 1, label: '1 day' },
+  { days: 2, label: '2 days' },
+  { days: 3, label: '3 days' },
+  { days: 7, label: '1 week' },
+  { days: 14, label: '2 weeks' },
+  { days: 30, label: '1 month' },
+]
+
 /* One row of the work queue. Collapsed it shows who and why; expanded it
  * shows the merged script and everything needed to close the task without
  * leaving the page. */
@@ -260,14 +269,17 @@ export default function WorkItem({ task, onDone, defaultOpen = false }) {
                 {busy ? 'Saving…' : task.channel === 'call' ? 'Log call & close' : isScrape ? 'Save & close' : 'Mark done'}
               </button>
             )}
-            <button className="btn" disabled={busy}
-              onClick={() => run(() => api.snoozeTask(task._id, 1), 'Snoozed to tomorrow')}>
-              Snooze 1 day
-            </button>
-            <button className="btn" disabled={busy}
-              onClick={() => run(() => api.snoozeTask(task._id, 7), 'Snoozed a week')}>
-              Snooze 1 week
-            </button>
+            {/* Snooze: push this task (not done yet) to a later day. Same choices as the follow-up reminder. */}
+            <select className="select" disabled={busy} value="" aria-label="Snooze"
+              title="Not done yet? Move this task to a later day"
+              style={{ width: 'auto', minWidth: 150 }}
+              onChange={(e) => {
+                const opt = SNOOZE_OPTIONS.find((o) => o.days === Number(e.target.value))
+                if (opt) run(() => api.snoozeTask(task._id, opt.days), `Snoozed ${opt.label}`)
+              }}>
+              <option value="">Snooze…</option>
+              {SNOOZE_OPTIONS.map((o) => <option key={o.days} value={o.days}>Snooze {o.label}</option>)}
+            </select>
             {canEnrollHere && (
               <button className="btn" disabled={busy || enrollBlocked} onClick={openEnroll}
                 title={enrollBlocked

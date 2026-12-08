@@ -694,7 +694,7 @@ function repGroups() {
       { label: 'Worked', total: true, title: 'Different tasks this person did anything to in this period. One task can show in more than one column (e.g. claimed, then done).', v: (r) => r.tasksWorked || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'worked' }), cellTitle: (r) => (r.activeDays ? `${r.activeDays} active day${r.activeDays === 1 ? '' : 's'} · ${(r.tasksWorked / r.activeDays).toFixed(1)} a day` : undefined) },
       { label: 'Done', title: 'Mark done, Log call & close, Save & close', v: (r) => r.tasksDone || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'done' }) },
       { label: 'Skipped', title: 'Skip task or Skip step', v: (r) => r.tasksSkipped || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'skipped' }) },
-      { label: 'Snoozed', title: 'Snoozed 1 day or 1 week', v: (r) => r.tasksSnoozed || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'snoozed' }) },
+      { label: 'Snoozed', title: 'Snoozed to a later day (1 day to 1 month)', v: (r) => r.tasksSnoozed || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'snoozed' }) },
       { label: 'Claimed', title: 'Claimed from a shared queue, or put back in it', v: (r) => r.tasksClaimed || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'claimed' }) },
     ] },
     { title: 'Lead scraping', key: 'scrape', cols: [
