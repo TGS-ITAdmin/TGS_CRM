@@ -540,6 +540,26 @@ function ChannelCard({ r, title, sub }) {
           drill={{ metric: 'ch_act', channel: ch, section: 'touch' }}
           lineDrill={(l) => (isAll ? { metric: 'ch_act', channel: l.key, section: 'touch' } : { metric: 'ch_act', channel: ch, section: 'touch', key: l.key })}
           notDrill={(l) => ({ metric: 'ch_act', channel: ch, section: 'notTouch', key: l.key })} />
+        {r.sent && (
+          <TotalBlock
+            where={where}
+            label="Sent on LinkedIn"
+            n={r.sent.n}
+            lines={r.sent.lines}
+            drill={{ metric: 'ch_li_sent' }}
+            lineDrill={(l) => ({ metric: 'ch_li_sent', key: l.key })}
+          />
+        )}
+        {r.emailSent && (
+          <TotalBlock
+            where={where}
+            label="Emails sent"
+            n={r.emailSent.n}
+            lines={r.emailSent.lines}
+            drill={{ metric: 'ch_email_sent' }}
+            lineDrill={(l) => ({ metric: 'ch_email_sent', key: l.key })}
+          />
+        )}
         {r.due && (
           <TotalBlock
             where={where}
@@ -561,7 +581,7 @@ function ChannelCard({ r, title, sub }) {
             empty=""
             after={(
               <>
-                <div className="ch-line"><span className="ch-line-label" title="Accepted ÷ LinkedIn tasks done in this range">acceptance rate</span><span className="ch-line-n">{pct(r.accepted.rate)}</span></div>
+                <div className="ch-line" title={`Connections accepted ÷ the ${num(r.accepted.base ?? 0)} different contacts reached on LinkedIn in this range`}><span className="ch-line-label">acceptance rate (of contacts reached)</span><span className="ch-line-n">{pct(r.accepted.rate)}</span></div>
                 <div className="ch-line" title="Contacts whose LinkedIn connected field is Yes: set when an invite is accepted, by import or by hand. Not filtered by date.">
                   <span className="ch-line-label">contacts LinkedIn connected (all time)</span>
                   <span className="ch-line-n strong">{r.connected.missingField ? '—' : <Num n={r.connected.n} drill={{ metric: 'ch_connected' }} title="Contacts LinkedIn connected (all time)" />}</span>
@@ -641,9 +661,10 @@ const share = (a, b) => (b ? pct(Math.round((a / b) * 1000) / 10) : '—')
 function repGroups() {
   return [
     { title: 'Outreach done', hint: 'In the date range', cols: [
-      { label: 'Total', total: true, title: 'Outreach this person completed in the range, wherever it was scheduled: LinkedIn tasks done + emails sent + calls made', v: (r) => r.touches, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id }) },
+      { label: 'Total', total: true, title: 'Outreach this person completed in the range, wherever it was scheduled: LinkedIn tasks done + emails sent + follow-ups sent + calls made', v: (r) => r.touches, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id }) },
       { label: 'LinkedIn tasks done', title: 'LinkedIn tasks this person marked done', v: (r) => r.byChannel.linkedin, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id, channel: 'linkedin' }) },
-      { label: 'Emails sent', title: 'Emails this person sent from Ready to Send', v: (r) => r.byChannel.email, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id, channel: 'email' }) },
+      { label: 'Emails sent', title: 'First emails of a flow this person sent: sent from Ready to Send, or ticked "Email sent" and marked done', v: (r) => r.emailsFirst ?? r.byChannel.email, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id, channel: 'email', key: 'first' }) },
+      { label: 'Follow-ups sent', title: 'Follow-up emails this person sent: sent from Ready to Send, or ticked "Follow-up email sent" and marked done', v: (r) => r.emailsFollowup || 0, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id, channel: 'email', key: 'followup' }) },
       { label: 'Calls made', title: 'Calls this person logged with a result (any result, incl. No answer)', v: (r) => r.byChannel.call, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id, channel: 'call' }) },
     ] },
     { title: 'Outreach due', hint: 'In the date range', cols: [

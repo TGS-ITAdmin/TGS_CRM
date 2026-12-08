@@ -604,6 +604,8 @@ const outboxSchema = new Schema(
     sentBody: { type: String, default: '' },
     sentAt: { type: Date, default: null },
     sentBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    // Sent by the rep outside the CRM (Gmail/Outlook) and ticked "Email sent".
+    sentManually: { type: Boolean, default: false },
     error: { type: String, default: '' },
     dueAt: { type: Date, default: Date.now, index: true },
   },

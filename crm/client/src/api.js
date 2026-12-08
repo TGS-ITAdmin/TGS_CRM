@@ -242,6 +242,7 @@ export const api = {
   listOutbox: (params) => request('GET', `/api/work/outbox${qs(params)}`),
   updateOutbox: (id, body) => request('PUT', `/api/work/outbox/${id}`, body),
   sendOutbox: (id, body) => request('POST', `/api/work/outbox/${id}/send`, body),
+  markOutboxSent: (id, body) => request('POST', `/api/work/outbox/${id}/mark-sent`, body),
   sendBatch: (ids) => request('POST', '/api/work/outbox/send-batch', { ids }),
   cancelOutbox: (id, reason) => request('POST', `/api/work/outbox/${id}/cancel`, { reason }),
   precheckOutbox: (ids) => request('POST', '/api/work/outbox/precheck', { ids }),

@@ -504,6 +504,25 @@ function repResult(g) {
   return { accepted, response, positive: response && POSITIVE_REPLY.has(key) }
 }
 
+/* LinkedIn tasks done, split by what the step was: a connection invite or a
+ * message (the campaign step's "connection invite" setting). Tasks that were
+ * not a campaign step (or whose step no longer exists) are "other". */
+const { EMAIL_STEP, emailStepTyper } = require('../lib/emailsteps')
+const LI_SENT = [
+  { key: 'invite', label: 'Invites sent', order: 0 },
+  { key: 'message', label: 'Messages sent', order: 1 },
+  { key: 'other', label: 'Not from a campaign step', order: 2 },
+]
+async function linkedinStepTyper() {
+  const camps = await Campaign.find({}).select('stages.linkedinInvite stages.channel').lean()
+  const byId = new Map(camps.map((c) => [String(c._id), c.stages || []]))
+  return (a) => {
+    const st = a.campaign && a.stageIndex != null ? byId.get(String(a.campaign))?.[a.stageIndex] : null
+    if (!st || st.channel !== 'linkedin') return 'other'
+    return st.linkedinInvite ? 'invite' : 'message'
+  }
+}
+
 /* Adds n to the line `key` of a breakdown kept as a Map. */
 function bump(map, key, label, n, extra = {}) {
   const cur = map.get(key) || { key, label, n: 0, ...extra }
@@ -604,12 +623,20 @@ router.get('/channels', async (req, res) => {
      logged reply), and contacts marked LinkedIn connected = Yes, all time. */
   const li = cards.linkedin
   const accepted = li.acceptedN || 0
+  // LinkedIn tasks done → invites sent vs messages sent (same activities as the LinkedIn outreach count).
+  const stepType = await linkedinStepTyper()
+  const liSent = { invite: 0, message: 0, other: 0 }
+  for (const a of await Activity.find({ ...inRange, type: 'linkedin_action', channel: 'linkedin' }).select('campaign stageIndex').lean()) liSent[stepType(a)]++
   let connectedMatch = contactIds ? { _id: { $in: contactIds } } : {}
   if (campaignId) {
     const inCampaign = await Enrollment.distinct('contact', campaignFilter)
     connectedMatch = { ...connectedMatch, _id: contactIds ? { $in: inCampaign.filter((id) => contactIds.some((c) => String(c) === String(id))) } : { $in: inCampaign } }
   }
   const connected = await linkedinConnectedCount(connectedMatch)
+  // Email: first emails vs follow-ups (the rep's tick, or the campaign step for older sends).
+  const emailType = await emailStepTyper()
+  const emSent = { first: 0, followup: 0 }
+  for (const a of await Activity.find({ ...inRange, type: 'email_sent' }).select('campaign stageIndex meta.emailStep').lean()) emSent[emailType(a)]++
 
   const rows = []
   for (const ch of OUTREACH) {
@@ -628,8 +655,13 @@ router.get('/channels', async (req, res) => {
       skipped: { n: total(skipped[ch]), lines: lines(skipped[ch]) },
       due: { n: due.byChannel[ch].due, done: due.byChannel[ch].done, lines: dueLines(due.byChannel[ch]) },
       ...(ch === 'linkedin' ? {
-        accepted: { n: accepted, rate: pct(accepted, c.touchN) },
+        // Acceptance rate: accepted ÷ different contacts reached on LinkedIn in the range.
+        accepted: { n: accepted, rate: pct(accepted, touchedIds.linkedin.length), base: touchedIds.linkedin.length },
+        sent: { n: liSent.invite + liSent.message + liSent.other, lines: LI_SENT.map((l) => ({ ...l, n: liSent[l.key] })).filter((l) => l.n > 0) },
         connected: { n: connected, missingField: connected === null },
+      } : {}),
+      ...(ch === 'email' ? {
+        emailSent: { n: emSent.first + emSent.followup, lines: Object.values(EMAIL_STEP).map((l) => ({ key: l.key, label: l.label, order: l.order, n: emSent[l.key] })).filter((l) => l.n > 0) },
       } : {}),
     })
   }
@@ -1278,6 +1310,16 @@ router.get('/reps', async (req, res) => {
     if (rr.positive) r.positive += n
   }
 
+  // Emails sent per person: first emails vs follow-ups.
+  const emailType = await emailStepTyper()
+  const emailBy = new Map()
+  for (const a of await Activity.find({ createdAt: { $gte: from, $lte: to }, type: 'email_sent', ...userFilter, ...campFilter }).select('user campaign stageIndex meta.emailStep').lean()) {
+    const k = String(a.user)
+    const e = emailBy.get(k) || { first: 0, followup: 0 }
+    e[emailType(a)]++
+    emailBy.set(k, e)
+  }
+
   // Attempts due in the range per person, and what became of them.
   const dueBy = (await dueBreakdown({ from, to, campaignFilter: campFilter, userId: req.query.user || null })).byUser
 
@@ -1338,6 +1380,8 @@ router.get('/reps', async (req, res) => {
       open: openBy.get(key) || { total: 0, overdue: 0, today: 0, upcoming: 0, paused: 0 },
       due: dueBy.get(key) || { due: 0, done: 0, skipped: 0, stopped: 0, open: 0, failed: 0 },
       linkedinAccepted: resultsBy.get(key)?.accepted || 0,
+      emailsFirst: emailBy.get(key)?.first || 0,
+      emailsFollowup: emailBy.get(key)?.followup || 0,
       dealsWon: wonBy.get(key) || 0,
       dealsLost: lostBy.get(key) || 0,
       wonValueUsd: wonValueBy.get(key) || 0,
@@ -1917,7 +1961,11 @@ router.get('/drill', async (req, res) => {
   switch (metric) {
     /* ---------------- Per rep ---------------- */
     case 'rep_outreach': {
-      const acts = await Activity.find({ ...inDates, type: { $in: TOUCH_TYPES }, user: oid(user), ...campFilter, channel: OUTREACH.includes(card) ? card : { $in: OUTREACH } }).select(ACT_FIELDS).lean()
+      let acts = await Activity.find({ ...inDates, type: { $in: TOUCH_TYPES }, user: oid(user), ...campFilter, channel: OUTREACH.includes(card) ? card : { $in: OUTREACH } }).select(ACT_FIELDS + ' stageIndex').lean()
+      if (card === 'email' && (key === 'first' || key === 'followup')) {
+        const emailType = await emailStepTyper()
+        acts = acts.filter((a) => a.type === 'email_sent' && emailType(a) === key)
+      }
       out = await activityList(acts); break
     }
     case 'rep_responses':
@@ -1986,6 +2034,20 @@ router.get('/drill', async (req, res) => {
           if (req.query.positive === '1') return !!line.positive
           return !key || line.key === key
         })
+      out = await activityList(acts); break
+    }
+    case 'ch_li_sent': {
+      const contactIds = await visibleContactIds(req)
+      const stepType = await linkedinStepTyper()
+      const acts = (await Activity.find({ ...withContactScope({ ...inDates, ...campFilter }, contactIds), type: 'linkedin_action', channel: 'linkedin' }).select(ACT_FIELDS + ' stageIndex').lean())
+        .filter((a) => !key || stepType(a) === key)
+      out = await activityList(acts); break
+    }
+    case 'ch_email_sent': {
+      const contactIds = await visibleContactIds(req)
+      const emailType = await emailStepTyper()
+      const acts = (await Activity.find({ ...withContactScope({ ...inDates, ...campFilter }, contactIds), type: 'email_sent' }).select(ACT_FIELDS + ' stageIndex').lean())
+        .filter((a) => !key || emailType(a) === key)
       out = await activityList(acts); break
     }
     case 'ch_reached': {

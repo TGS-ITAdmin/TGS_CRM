@@ -14,6 +14,7 @@ const { suppressionReason } = require('../lib/compliance')
 const { advanceStatus } = require('../lib/lifecycle')
 const { ensureDealForMeeting } = require('../lib/deals')
 const { startOfDay, endOfDay } = require('../lib/time')
+const { EMAIL_STEP, emailStepTyper, emailStepFor } = require('../lib/emailsteps')
 
 const router = express.Router()
 router.use(requireAuth)
@@ -135,7 +136,10 @@ router.get('/counts', async (req, res) => {
     Task.countDocuments({ ...overdueFilter, dueAt: { $lt: cutoff < dayStart ? cutoff : dayStart } }),
     Task.countDocuments(todayFilter),
     OutboxMessage.countDocuments({ ...scope, ...live, status: 'queued' }),
-    Task.countDocuments({ ...scope, status: 'done', completedAt: { $gte: dayStart } }),
+    Promise.all([
+      Task.countDocuments({ ...scope, status: 'done', completedAt: { $gte: dayStart } }),
+      OutboxMessage.countDocuments({ sentBy: req.user._id, status: 'sent', sentAt: { $gte: dayStart } }),
+    ]).then(([t, e]) => t + e),
     req.can('quotes.approve')
       ? Quote.countDocuments({ status: 'pending_approval' })
       : Quote.countDocuments({ status: 'pending_approval', owner: req.user._id }),
@@ -167,7 +171,10 @@ router.get('/counts/list', async (req, res) => {
   } else if (key === 'awaiting') {
     items = (await OutboxMessage.find({ ...scope, ...live, status: 'queued' }).select('_id').lean()).map((m) => ({ kind: 'email', id: m._id }))
   } else if (key === 'done') {
-    items = (await Task.find({ ...scope, status: 'done', completedAt: { $gte: dayStart } }).select('_id').lean()).map((t) => ({ kind: 'task', id: t._id }))
+    items = [
+      ...(await Task.find({ ...scope, status: 'done', completedAt: { $gte: dayStart } }).select('_id').lean()).map((t) => ({ kind: 'task', id: t._id })),
+      ...(await OutboxMessage.find({ sentBy: req.user._id, status: 'sent', sentAt: { $gte: dayStart } }).select('_id').lean()).map((m) => ({ kind: 'email', id: m._id })),
+    ]
   } else return res.status(400).json({ error: 'Unknown card' })
   const out = await require('./reports').workList(items)
   res.json({ ...out, columns: require('./reports').COLS.work, truncated: out.total > out.rows.length })
@@ -903,6 +910,12 @@ router.get('/outbox', async (req, res) => {
       .populate(CONTACT_POPULATE).populate('campaign', 'name').lean(),
     OutboxMessage.countDocuments(filter),
   ])
+  // First email of the flow or a follow-up: decides the tick box's label.
+  const typer = await emailStepTyper()
+  for (const m of items) {
+    m.emailStep = typer(m)
+    m.emailStepBox = EMAIL_STEP[m.emailStep].box
+  }
   res.json({ items, total, page, pages: Math.ceil(total / limit) })
 })
 
@@ -935,6 +948,7 @@ async function deliver(msg, user) {
     msg.error = ''
     await msg.save()
 
+    const emailStep = await emailStepFor(msg.campaign, msg.stageIndex)
     await logActivity({
       contact: contact._id,
       type: 'email_sent',
@@ -942,9 +956,9 @@ async function deliver(msg, user) {
       campaign: msg.campaign,
       stageIndex: msg.stageIndex,
       user: user._id,
-      title: `Email sent — ${msg.subject || msg.stageName}`,
+      title: `${EMAIL_STEP[emailStep].box} — ${msg.subject || msg.stageName}`,
       body: result.sentBody,
-      meta: { to: msg.to },
+      meta: { to: msg.to, emailStep },
     })
 
     contact.lastContactedAt = new Date()
@@ -993,6 +1007,54 @@ router.post('/outbox/:id/send', async (req, res) => {
   const result = await deliver(msg, req.user)
   if (msg.status !== 'queued' && msg.status !== 'failed') await releaseHeld(msg.enrollment)
   if (!result.ok) return res.status(400).json({ error: result.error, message: msg })
+  res.json({ ok: true, message: msg })
+})
+
+/* Sent outside the CRM (Gmail, Outlook…). The rep must tick "Email sent" /
+ * "Follow-up email sent" before Mark done; only a ticked email counts. It is
+ * then recorded exactly like a CRM send: Sent tab, contact timeline, reports,
+ * and the campaign moves on. */
+router.post('/outbox/:id/mark-sent', async (req, res) => {
+  const msg = await OutboxMessage.findOne({ _id: req.params.id, ...assignedScope(req) })
+  if (!msg) return res.status(404).json({ error: 'Message not found' })
+  if (!['queued', 'failed'].includes(msg.status)) {
+    return res.status(400).json({ error: 'That message has already been sent, cancelled or blocked' })
+  }
+  const emailStep = await emailStepFor(msg.campaign, msg.stageIndex)
+  const box = EMAIL_STEP[emailStep].box
+  if (req.body?.confirmed !== true) {
+    return res.status(400).json({ error: `Tick "${box}" first to confirm you sent this email, then click Mark done.`, needsTick: true })
+  }
+  const contact = await Contact.findById(msg.contact)
+  if (!contact) return res.status(400).json({ error: 'Contact no longer exists' })
+  const blocked = await suppressionReason(contact)
+  if (blocked) return res.status(400).json({ error: `This contact should not be emailed (${blocked}). Cancel this draft instead.` })
+
+  if (req.body.subject !== undefined) msg.subject = req.body.subject
+  if (req.body.body !== undefined) msg.body = req.body.body
+  msg.status = 'sent'
+  msg.sentAt = new Date()
+  msg.sentBy = req.user._id
+  msg.sentBody = msg.body
+  msg.sentManually = true
+  msg.error = ''
+  await msg.save()
+
+  await logActivity({
+    contact: contact._id,
+    type: 'email_sent',
+    channel: 'email',
+    campaign: msg.campaign,
+    stageIndex: msg.stageIndex,
+    user: req.user._id,
+    title: `${box} — ${msg.subject || msg.stageName}`,
+    body: msg.body,
+    meta: { to: msg.to, emailStep, manual: true },
+  })
+  contact.lastContactedAt = new Date()
+  await advanceStatus(contact, 'contacted', { from: ['created'] })
+  await contact.save()
+  await releaseHeld(msg.enrollment)
   res.json({ ok: true, message: msg })
 })
 

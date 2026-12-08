@@ -113,8 +113,9 @@ export default function Outbox() {
           <div className="banner banner-warn">
             <span>⚠</span>
             <div>
-              <strong>No mail server connected.</strong> You can review and edit drafts, but sending will
-              fail until SMTP credentials are added. <Link to="/settings">Add them →</Link>
+              <strong>No mail server connected.</strong> Send each email from your own inbox, then open it here
+              (Review), tick <strong>Email sent</strong> / <strong>Follow-up email sent</strong> and click
+              <strong> Mark done</strong>. <Link to="/settings">Connect a mail server →</Link>
             </div>
           </div>
         )}
@@ -222,7 +223,7 @@ export default function Outbox() {
                       <td className="truncate" style={{ maxWidth: 280 }}>{m.subject || <span className="faint">(no subject)</span>}</td>
                       <td className="small">
                         {m.campaign?.name}
-                        <div className="faint">{m.stageName}</div>
+                        <div className="faint">{m.stageName}{m.emailStepBox && <> · {m.emailStep === 'followup' ? 'Follow-up' : 'First email'}</>}</div>
                       </td>
                       <td className="small faint nowrap">{dateTime(m.sentAt || m.createdAt)}</td>
                       {tab !== 'queued' && tab !== 'sent' && (
@@ -230,7 +231,7 @@ export default function Outbox() {
                       )}
                       <td className="right nowrap">
                         <button className="btn btn-sm" onClick={() => setEditing(m)}>
-                          {tab === 'queued' ? 'Review' : tab === 'failed' ? 'Retry' : 'View'}
+                          {tab === 'queued' ? 'Review / Mark done' : tab === 'failed' ? 'Retry' : 'View'}
                         </button>
                       </td>
                     </tr>
@@ -295,6 +296,19 @@ function DraftModal({ message, readOnly, canSend, onClose, onChanged }) {
   const [subject, setSubject] = useState(message.subject || '')
   const [body, setBody] = useState(message.body || '')
   const [busy, setBusy] = useState(false)
+  // Sent outside the CRM: the rep must tick the box before Mark done.
+  const [ticked, setTicked] = useState(false)
+  const [needTick, setNeedTick] = useState(false)
+  const box = message.emailStepBox || 'Email sent'
+
+  function markDone() {
+    if (!ticked) {
+      setNeedTick(true)
+      toast.error(`Tick "${box}" first to confirm you sent this email.`, "Tick the box first")
+      return
+    }
+    run(() => api.markOutboxSent(message._id, { confirmed: true, subject, body }), `${box} — marked done`)
+  }
 
   // A leftover {{token}} means the merge failed — never let that reach a prospect.
   const unmerged = [...`${subject}\n${body}`.matchAll(/\{\{[^}]+\}\}/g)].map((m) => m[0])
@@ -336,9 +350,15 @@ function DraftModal({ message, readOnly, canSend, onClose, onChanged }) {
               onClick={() => run(() => api.updateOutbox(message._id, { subject, body }), 'Draft saved')}>
               Save without sending
             </button>
-            <button className="btn btn-primary" disabled={busy || !canSend}
-              onClick={() => run(() => api.sendOutbox(message._id, { subject, body }), 'Sent')}>
-              {busy ? 'Sending…' : message.status === 'failed' ? 'Retry send' : 'Send now'}
+            {canSend && (
+              <button className="btn" disabled={busy}
+                onClick={() => run(() => api.sendOutbox(message._id, { subject, body }), 'Sent')}>
+                {busy ? 'Sending…' : message.status === 'failed' ? 'Retry send' : 'Send from CRM'}
+              </button>
+            )}
+            <button className="btn btn-primary" disabled={busy} onClick={markDone}
+              title={ticked ? 'Record this email as sent' : `Tick "${box}" first`}>
+              {busy ? 'Saving…' : 'Mark done'}
             </button>
           </>
         )
@@ -376,9 +396,27 @@ function DraftModal({ message, readOnly, canSend, onClose, onChanged }) {
       </div>
 
       {!readOnly && (
+        <div className={`banner ${needTick && !ticked ? 'banner-danger' : 'banner-info'}`} style={{ alignItems: 'center', marginBottom: 10 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', margin: 0 }}>
+            <input type="checkbox" className="checkbox" checked={ticked} data-testid="email-sent-box"
+              onChange={(e) => { setTicked(e.target.checked); setNeedTick(false) }} />
+            <strong>{box}</strong>
+          </label>
+          <span className="small" style={{ marginLeft: 8 }}>
+            {needTick && !ticked
+              ? 'Tick this box to confirm you sent the email, then click Mark done.'
+              : 'Sent it from your own inbox? Tick this, then click Mark done. Only ticked emails count in reports.'}
+          </span>
+        </div>
+      )}
+      {readOnly && message.sentManually && (
+        <div className="small faint" style={{ marginBottom: 10 }}>✓ {box} — sent outside the CRM and marked done.</div>
+      )}
+
+      {!readOnly && canSend && (
         <div className="hint">
-          Your company name, postal address and a working unsubscribe link are appended automatically when
-          this sends.
+          Send from CRM appends your company name, postal address and a working unsubscribe link
+          automatically.
         </div>
       )}
       {message.error && (
