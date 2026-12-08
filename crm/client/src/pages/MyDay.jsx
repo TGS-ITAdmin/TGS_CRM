@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
 import WorkItem from '../components/WorkItem.jsx'
+import { DrillProvider, Num } from '../components/DrillList.jsx'
 import { Channel, Empty, Loading, Modal } from '../components/ui.jsx'
 import { useToast } from '../components/Toast.jsx'
 import { ConfirmNext } from '../components/OutcomeBits.jsx'
@@ -129,28 +130,31 @@ export default function MyDay({ counts }) {
           </div>
         )}
 
+        {/* Each number opens the list it counts (same rules as the number). */}
+        <DrillProvider fetcher={api.myDayCardList} timeZone={user?.timezone}>
         <div className="grid grid-4" style={{ marginBottom: 20 }}>
           <div className={`stat${c.overdue ? ' hot' : ''}`}>
             <div className="stat-label">Overdue</div>
-            <div className="stat-value">{num(c.overdue)}</div>
+            <div className="stat-value"><Num n={c.overdue} drill={{ key: 'overdue' }} title="Overdue" /></div>
             <div className="stat-sub">{c.escalated ? `${num(c.escalated)} escalated (1+ business day)` : 'past their due date'}</div>
           </div>
           <div className="stat">
             <div className="stat-label">Due today</div>
-            <div className="stat-value">{num(c.dueToday)}</div>
+            <div className="stat-value"><Num n={c.dueToday} drill={{ key: 'today' }} title="Due today" /></div>
             <div className="stat-sub">on the clock now</div>
           </div>
-          <Link to="/outbox" className="stat clickable" style={{ textDecoration: 'none', color: 'inherit' }}>
+          <div className="stat">
             <div className="stat-label">Awaiting approval</div>
-            <div className="stat-value">{num(c.awaitingApproval)}</div>
-            <div className="stat-sub">emails ready to send →</div>
-          </Link>
+            <div className="stat-value"><Num n={c.awaitingApproval} drill={{ key: 'awaiting' }} title="Emails awaiting approval" /></div>
+            <div className="stat-sub"><Link to="/outbox">emails ready to send →</Link></div>
+          </div>
           <div className="stat">
             <div className="stat-label">Done today</div>
-            <div className="stat-value">{num(c.completedToday)}</div>
+            <div className="stat-value"><Num n={c.completedToday} drill={{ key: 'done' }} title="Done today" /></div>
             <div className="stat-sub">tasks completed</div>
           </div>
         </div>
+        </DrillProvider>
 
         <MyContacts refreshKey={refreshKey} />
 

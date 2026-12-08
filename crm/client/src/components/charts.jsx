@@ -151,7 +151,7 @@ export function GroupedBars({ rows, bars, labelKey = 'label' }) {
   )
 }
 
-export function Donut({ slices, size = 132 }) {
+export function Donut({ slices, size = 132, renderValue }) {
   const total = slices.reduce((s, x) => s + x.value, 0)
   if (!total) return <div className="small faint">No data.</div>
 
@@ -187,7 +187,7 @@ export function Donut({ slices, size = 132 }) {
           <div key={i} className="row small" style={{ gap: 6 }}>
             <span style={{ width: 9, height: 9, borderRadius: 2, background: s.color, flex: '0 0 9px' }} />
             <span style={{ flex: 1 }}>{s.label}</span>
-            <span className="strong">{s.value.toLocaleString()}</span>
+            <span className="strong">{renderValue ? renderValue(s) : s.value.toLocaleString()}</span>
           </div>
         ))}
       </div>

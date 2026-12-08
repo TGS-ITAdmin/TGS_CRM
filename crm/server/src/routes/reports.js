@@ -270,8 +270,10 @@ async function dueBreakdown({ from, to, contactIds = null, campaignFilter = {}, 
   const blank = () => ({ due: 0, done: 0, skipped: 0, stopped: 0, open: 0, failed: 0 })
   const byChannel = { linkedin: blank(), email: blank(), call: blank() }
   const byUser = new Map()
-  const add = (channel, who, bucket) => {
+  const items = [] // every task / email counted, for the lists behind the numbers
+  const add = (channel, who, bucket, kind, id) => {
     if (userId && String(who || '') !== String(userId)) return
+    items.push({ kind, id, channel, bucket, who: who ? String(who) : '' })
     for (const t of [byChannel[channel], who ? (byUser.get(String(who)) || byUser.set(String(who), blank()).get(String(who))) : null]) {
       if (!t) continue
       t.due++
@@ -280,9 +282,9 @@ async function dueBreakdown({ from, to, contactIds = null, campaignFilter = {}, 
   }
   const TASK_BUCKET = { done: 'done', skipped: 'skipped', cancelled: 'stopped', pending: 'open' }
   const EMAIL_BUCKET = { sent: 'done', suppressed: 'skipped', cancelled: 'stopped', queued: 'open', failed: 'failed' }
-  for (const t of tasks) add(t.channel, t.status === 'done' ? (t.completedBy || t.assignedTo) : t.assignedTo, TASK_BUCKET[t.status] || 'open')
-  for (const m of emails) add('email', m.status === 'sent' ? (m.sentBy || m.assignedTo) : m.assignedTo, EMAIL_BUCKET[m.status] || 'open')
-  return { byChannel, byUser }
+  for (const t of tasks) add(t.channel, t.status === 'done' ? (t.completedBy || t.assignedTo) : t.assignedTo, TASK_BUCKET[t.status] || 'open', 'task', t._id)
+  for (const m of emails) add('email', m.status === 'sent' ? (m.sentBy || m.assignedTo) : m.assignedTo, EMAIL_BUCKET[m.status] || 'open', 'email', m._id)
+  return { byChannel, byUser, items }
 }
 
 /* Lines for a due breakdown, in a fixed order. */
@@ -299,12 +301,120 @@ function dueLines(d) {
 /* "LinkedIn connected = Yes" lives in a contact custom field (set when an
  * invite is accepted, by import or by hand). Returns null when there is no
  * such field. */
-async function linkedinConnectedCount(contactMatch) {
+async function linkedinConnectedMatch(contactMatch) {
   const defs = await CustomField.find({ object: 'contact' }).select('key label').lean()
   const def = defs.find((d) => /linked\s*in.*connect/i.test(d.key) || /linked\s*in.*connect/i.test(d.label || ''))
   if (!def) return null
   const yes = [true, 'Yes', 'yes', 'YES', 'Y', 'y', 'true', 'True', '1', 1]
-  return Contact.countDocuments({ ...contactMatch, [`customFields.${def.key}`]: { $in: yes } })
+  return { ...contactMatch, [`customFields.${def.key}`]: { $in: yes } }
+}
+async function linkedinConnectedCount(contactMatch) {
+  const match = await linkedinConnectedMatch(contactMatch)
+  return match ? Contact.countDocuments(match) : null
+}
+// Contacts the Channels report's "LinkedIn connected" counts (visible + picked campaigns).
+async function connectedScope(contactIds, campaignFilter) {
+  let m = contactIds ? { _id: { $in: contactIds } } : {}
+  if (campaignFilter.campaign) {
+    const inCampaign = await Enrollment.distinct('contact', campaignFilter)
+    m = { ...m, _id: contactIds ? { $in: inCampaign.filter((id) => contactIds.some((c) => String(c) === String(id))) } : { $in: inCampaign } }
+  }
+  return m
+}
+
+/* Meetings booked in the range, one per contact (its first booking), each
+   credited to a channel: booked on a call → call; otherwise the last outreach
+   before the booking; none → unattributed. */
+async function meetingAttribution(from, to, contactIds) {
+  const bookings = await Activity.find({
+    ...withContactScope({ createdAt: { $gte: from, $lte: to } }, contactIds),
+    type: { $in: ['status_change', 'call_logged'] },
+    $or: [{ 'meta.to': { $in: await meetingStatuses() } }, { outcome: 'meeting_booked' }],
+  }).select('contact createdAt channel outcome').sort({ createdAt: 1 }).lean()
+  const firstBooking = []
+  const seenContact = new Set()
+  for (const b of bookings) {
+    const key = String(b.contact)
+    if (seenContact.has(key)) continue
+    seenContact.add(key)
+    firstBooking.push(b)
+  }
+  // Those not booked on a call need the last outreach before the booking: ONE query for all.
+  const needTouch = firstBooking.filter((b) => !(b.outcome === 'meeting_booked' && b.channel))
+  const touchesBy = new Map()
+  if (needTouch.length) {
+    const latest = new Date(Math.max(...needTouch.map((b) => new Date(b.createdAt).getTime())))
+    const priorTouches = await Activity.find({ contact: { $in: needTouch.map((b) => b.contact) }, type: { $in: TOUCH_TYPES }, createdAt: { $lte: latest } })
+      .select('contact channel createdAt').sort({ createdAt: 1 }).lean()
+    for (const t of priorTouches) {
+      const k = String(t.contact)
+      if (!touchesBy.has(k)) touchesBy.set(k, [])
+      touchesBy.get(k).push(t)
+    }
+  }
+  const meetingsBy = { linkedin: 0, email: 0, call: 0, unattributed: 0 }
+  const list = []
+  for (const b of firstBooking) {
+    let ch
+    if (b.outcome === 'meeting_booked' && b.channel) ch = b.channel
+    else {
+      let lastTouch = null
+      for (const t of touchesBy.get(String(b.contact)) || []) { if (new Date(t.createdAt) <= new Date(b.createdAt)) lastTouch = t; else break }
+      ch = lastTouch?.channel && meetingsBy[lastTouch.channel] !== undefined ? lastTouch.channel : 'unattributed'
+    }
+    if (b.outcome === 'meeting_booked' && b.channel) meetingsBy[ch] = (meetingsBy[ch] || 0) + 1
+    else meetingsBy[ch] += 1
+    list.push({ contact: b.contact, at: b.createdAt, channel: ch })
+  }
+  return { meetingsBy, list }
+}
+
+/* Open work right now (Channels report): pending call / LinkedIn / email /
+   scraping tasks and queued emails, on visible contacts and picked campaigns.
+   Same "overdue" as My Day: due before today began, in the report's timezone;
+   work on paused campaigns gets its own line. */
+const OPEN_LABEL = {
+  overdue: { label: 'Overdue', extra: { order: 0, tone: 'bad' } },
+  today: { label: 'Due today', extra: { order: 1 } },
+  upcoming: { label: 'Upcoming', extra: { order: 2, tone: 'faint' } },
+  paused: { label: 'On paused campaigns', extra: { order: 3, tone: 'faint' } },
+}
+async function openWorkItems(req, contactIds, campaignFilter) {
+  const dayStart = startOfDay(reportTz(req))
+  const dayEnd = startOfDay(reportTz(req), 1)
+  const pausedSet = new Set((await Campaign.find({ active: false }).distinct('_id')).map(String))
+  const openMatch = withContactScope({ ...campaignFilter }, contactIds)
+  const [openTasks, openEmails] = await Promise.all([
+    Task.find({ ...openMatch, status: 'pending', channel: { $in: [...OUTREACH, 'scrape'] } })
+      .select('channel dueAt campaign assignedTo assignRole').lean(),
+    OutboxMessage.find({ ...openMatch, status: 'queued' }).select('dueAt campaign assignedTo assignRole').lean(),
+  ])
+  const bucketOf = (w) => {
+    const due = w.dueAt ? new Date(w.dueAt) : new Date(0)
+    if (w.campaign && pausedSet.has(String(w.campaign))) return 'paused'
+    if (due < dayStart) return 'overdue'
+    if (due < dayEnd) return 'today'
+    return 'upcoming'
+  }
+  return [
+    ...openTasks.map((t) => ({ kind: 'task', id: t._id, channel: t.channel, bucket: bucketOf(t), unclaimed: !t.assignedTo && !!t.assignRole })),
+    ...openEmails.map((m) => ({ kind: 'email', id: m._id, channel: 'email', bucket: bucketOf(m), unclaimed: !m.assignedTo && !!m.assignRole })),
+  ]
+}
+
+/* Open tasks assigned to people right now (Per rep → Open work), split like
+   My Day: overdue, due today, upcoming, and on paused campaigns. */
+async function repOpenItems(req, campFilter) {
+  const dayStart = startOfDay(reportTz(req))
+  const dayEnd = startOfDay(reportTz(req), 1)
+  const pausedSet = new Set((await Campaign.find({ active: false }).distinct('_id')).map(String))
+  const tasks = await Task.find({ status: 'pending', assignedTo: { $ne: null }, ...campFilter, ...(req.query.user ? { assignedTo: oid(req.query.user) } : {}) })
+    .select('assignedTo dueAt campaign').lean()
+  return tasks.map((t) => {
+    const due = t.dueAt ? new Date(t.dueAt) : new Date(0)
+    const bucket = t.campaign && pausedSet.has(String(t.campaign)) ? 'paused' : due < dayStart ? 'overdue' : due < dayEnd ? 'today' : 'upcoming'
+    return { kind: 'task', id: t._id, user: String(t.assignedTo), bucket, overdue: due < dayStart }
+  })
 }
 
 /* ==================================================================== */
@@ -336,6 +446,64 @@ function outcomeLabel(channel, key) {
   return findOutcome(channel, key)?.label || key
 }
 
+/* Where one logged activity lands in the Channels report. `g` has the
+ * activity's type, channel, outcome and reply type (meta.replyType). The
+ * report, the Per rep table and the lists behind each number all use this,
+ * so a list always holds exactly what its number counted.
+ *   card        → which channel card (linkedin / email / call / scrape)
+ *   touch       → a line under "Outreach done" (or Lead scraping results)
+ *   notTouch    → listed under outreach but not counted (failed, blocked, bounced)
+ *   response    → a line under "Responses" (positive marked)
+ *   notResponse → listed under responses but not counted (auto-replies…)
+ *   accepted    → a LinkedIn connection accepted */
+function classifyActivity(g) {
+  const type = g.type
+  const card = type === 'email_sent' || type === 'email_failed' || type === 'email_suppressed' ? 'email'
+    : type === 'lead_scraped' ? 'scrape' : g.channel
+  const out = { card, touch: null, notTouch: null, response: null, notResponse: null, accepted: false }
+  if (type === 'email_sent') { out.touch = { key: 'sent', label: 'Sent', order: 0 }; return out }
+  if (type === 'email_failed') { out.notTouch = { key: 'failed', label: 'Failed to send' }; return out }
+  if (type === 'email_suppressed') { out.notTouch = { key: 'blocked', label: 'Blocked (do not email)' }; return out }
+  if (type === 'lead_scraped') {
+    out.touch = { key: g.outcome || 'none', label: outcomeLabel('scrape', g.outcome) || 'No result recorded', order: { found: 0, partly_found: 1, not_found: 2 }[g.outcome] ?? 3 }
+    return out
+  }
+  if (type === 'call_logged' || type === 'linkedin_action') {
+    const label = outcomeLabel(card, g.outcome) || (card === 'linkedin' ? 'Done, no outcome recorded' : 'No result recorded')
+    out.touch = { key: g.outcome || 'none', label, order: g.outcome ? 10 : 90 }
+    const isResponse = card === 'call' ? CALL_CONVERSATION.has(g.outcome) : /^replied_/.test(g.outcome || '')
+    if (isResponse) out.response = { key: g.outcome, label, positive: POSITIVE_REPLY.has(g.outcome) }
+    out.accepted = type === 'linkedin_action' && g.outcome === 'invite_accepted'
+    return out
+  }
+  if (type === 'reply_logged') {
+    const key = g.replyType || ''
+    const label = outcomeLabel(card, key) || 'Reply (type not recorded)'
+    out.accepted = key === 'invite_accepted'
+    if (NOT_A_RESPONSE.has(key)) {
+      // Bounces belong with email results; auto-replies are not a person answering.
+      if (key === 'bounced') out.notTouch = { key: 'bounced', label: 'Bounced' }
+      else out.notResponse = { key, label }
+      return out
+    }
+    out.response = { key: key || 'unknown', label, positive: POSITIVE_REPLY.has(key) }
+  }
+  return out
+}
+
+/* Per rep → Responses / LinkedIn accepted, for one activity (any channel):
+   a call conversation, a LinkedIn reply recorded on the task, or a reply
+   logged by hand (auto-replies and bounces left out). */
+function repResult(g) {
+  const key = g.type === 'reply_logged' ? (g.replyType || '') : (g.outcome || '')
+  const accepted = (g.type === 'linkedin_action' && g.outcome === 'invite_accepted') || (g.type === 'reply_logged' && g.replyType === 'invite_accepted')
+  if (!['reply_logged', 'call_logged', 'linkedin_action'].includes(g.type)) return { accepted: false, response: false, positive: false }
+  const response = g.type === 'call_logged' ? CALL_CONVERSATION.has(key)
+    : g.type === 'linkedin_action' ? /^replied_/.test(key)
+      : !NOT_A_RESPONSE.has(key)
+  return { accepted, response, positive: response && POSITIVE_REPLY.has(key) }
+}
+
 /* Adds n to the line `key` of a breakdown kept as a Map. */
 function bump(map, key, label, n, extra = {}) {
   const cur = map.get(key) || { key, label, n: 0, ...extra }
@@ -365,47 +533,18 @@ router.get('/channels', async (req, res) => {
   const cards = Object.fromEntries([...OUTREACH, 'scrape'].map((c) => [c, card()]))
 
   for (const { _id: g, n } of grouped) {
-    const ch = g.type === 'email_sent' || g.type === 'email_failed' || g.type === 'email_suppressed' ? 'email'
-      : g.type === 'lead_scraped' ? 'scrape' : g.channel
-    const c = cards[ch]
+    const k = classifyActivity(g)
+    const c = cards[k.card]
     if (!c) continue
-    if (g.type === 'email_sent') { bump(c.touches, 'sent', 'Sent', n, { order: 0 }); c.touchN += n; continue }
-    if (g.type === 'email_failed') { bump(c.notTouches, 'failed', 'Failed to send', n); continue }
-    if (g.type === 'email_suppressed') { bump(c.notTouches, 'blocked', 'Blocked (do not email)', n); continue }
-    if (g.type === 'lead_scraped') {
-      const order = { found: 0, partly_found: 1, not_found: 2 }[g.outcome] ?? 3
-      bump(c.touches, g.outcome || 'none', outcomeLabel('scrape', g.outcome) || 'No result recorded', n, { order })
-      c.touchN += n
-      continue
-    }
-    if (g.type === 'call_logged' || g.type === 'linkedin_action') {
-      const label = outcomeLabel(ch, g.outcome)
-        || (ch === 'linkedin' ? 'Done, no outcome recorded' : 'No result recorded')
-      bump(c.touches, g.outcome || 'none', label, n, { order: g.outcome ? 10 : 90 })
-      c.touchN += n
-      /* A call conversation, or a LinkedIn reply recorded on the task,
-         is a response as well as a touch. */
-      const isResponse = ch === 'call' ? CALL_CONVERSATION.has(g.outcome) : /^replied_/.test(g.outcome || '')
-      if (isResponse) {
-        bump(c.responses, g.outcome, label, n, { positive: POSITIVE_REPLY.has(g.outcome) })
-        c.responseN += n
-        if (POSITIVE_REPLY.has(g.outcome)) c.positiveN += n
-      }
-      continue
-    }
-    if (g.type === 'reply_logged') {
-      const key = g.replyType || ''
-      const label = outcomeLabel(ch, key) || 'Reply (type not recorded)'
-      if (NOT_A_RESPONSE.has(key)) {
-        // Bounces belong with email results; auto-replies are not a person answering.
-        if (key === 'bounced') bump(c.notTouches, 'bounced', 'Bounced', n)
-        else bump(c.notResponses, key, label, n)
-        continue
-      }
-      bump(c.responses, key || 'unknown', label, n, { positive: POSITIVE_REPLY.has(key) })
+    if (k.touch) { bump(c.touches, k.touch.key, k.touch.label, n, { order: k.touch.order }); c.touchN += n }
+    if (k.notTouch) bump(c.notTouches, k.notTouch.key, k.notTouch.label, n)
+    if (k.notResponse) bump(c.notResponses, k.notResponse.key, k.notResponse.label, n)
+    if (k.response) {
+      bump(c.responses, k.response.key, k.response.label, n, { positive: k.response.positive })
       c.responseN += n
-      if (POSITIVE_REPLY.has(key)) c.positiveN += n
+      if (k.response.positive) c.positiveN += n
     }
+    if (k.accepted && k.card === 'linkedin') c.acceptedN = (c.acceptedN || 0) + n
   }
 
   /* ---- Contacts touched, by their status now ---- */
@@ -433,72 +572,18 @@ router.get('/channels', async (req, res) => {
   touchedIds.scrape = await Activity.distinct('contact', { ...inRange, type: 'lead_scraped' })
   const allIds = [...new Map(OUTREACH.flatMap((ch) => touchedIds[ch]).map((id) => [String(id), id])).values()]
 
-  /* ---- Meetings: last touch before the booking gets the credit ---- */
-  const bookings = await Activity.find({
-    ...withContactScope({ createdAt: { $gte: from, $lte: to } }, contactIds),
-    type: { $in: ['status_change', 'call_logged'] },
-    $or: [{ 'meta.to': { $in: await meetingStatuses() } }, { outcome: 'meeting_booked' }],
-  }).select('contact createdAt channel outcome').sort({ createdAt: 1 }).lean()
-  const meetingsBy = { linkedin: 0, email: 0, call: 0, unattributed: 0 }
-  // First booking per contact. Those not booked on a call need the last
-  // outreach before the booking: fetched for all of them in ONE query.
-  const firstBooking = []
-  const seenContact = new Set()
-  for (const b of bookings) {
-    const key = String(b.contact)
-    if (seenContact.has(key)) continue
-    seenContact.add(key)
-    firstBooking.push(b)
-  }
-  const needTouch = firstBooking.filter((b) => !(b.outcome === 'meeting_booked' && b.channel))
-  const touchesBy = new Map()
-  if (needTouch.length) {
-    const latest = new Date(Math.max(...needTouch.map((b) => new Date(b.createdAt).getTime())))
-    const priorTouches = await Activity.find({ contact: { $in: needTouch.map((b) => b.contact) }, type: { $in: TOUCH_TYPES }, createdAt: { $lte: latest } })
-      .select('contact channel createdAt').sort({ createdAt: 1 }).lean()
-    for (const t of priorTouches) {
-      const k = String(t.contact)
-      if (!touchesBy.has(k)) touchesBy.set(k, [])
-      touchesBy.get(k).push(t)
-    }
-  }
-  for (const b of firstBooking) {
-    if (b.outcome === 'meeting_booked' && b.channel) { meetingsBy[b.channel] = (meetingsBy[b.channel] || 0) + 1; continue }
-    const list = touchesBy.get(String(b.contact)) || []
-    let lastTouch = null
-    for (const t of list) { if (new Date(t.createdAt) <= new Date(b.createdAt)) lastTouch = t; else break }
-    if (lastTouch?.channel && meetingsBy[lastTouch.channel] !== undefined) meetingsBy[lastTouch.channel] += 1
-    else meetingsBy.unattributed += 1
-  }
+  const { meetingsBy } = await meetingAttribution(from, to, contactIds)
 
-  /* ---- Open work right now (not limited to the date range) ----
-     Same "overdue" as My Day: due before today began in the viewer's
-     timezone. Work on paused campaigns is listed on its own line. */
-  const dayStart = startOfDay(reportTz(req))
-  const dayEnd = startOfDay(reportTz(req), 1)
-  const pausedIds = await Campaign.find({ active: false }).distinct('_id')
-  const pausedSet = new Set(pausedIds.map(String))
-  const openMatch = withContactScope({ ...campaignFilter }, contactIds)
-  const [openTasks, openEmails] = await Promise.all([
-    Task.find({ ...openMatch, status: 'pending', channel: { $in: [...OUTREACH, 'scrape'] } })
-      .select('channel dueAt campaign assignedTo assignRole').lean(),
-    OutboxMessage.find({ ...openMatch, status: 'queued' }).select('dueAt campaign assignedTo assignRole').lean(),
-  ])
+  /* ---- Open work right now: see openWorkItems ---- */
+  const openItems = await openWorkItems(req, contactIds, campaignFilter)
   const openWork = Object.fromEntries([...OUTREACH, 'scrape'].map((c) => [c, new Map()]))
   const unclaimed = Object.fromEntries([...OUTREACH, 'scrape'].map((c) => [c, 0]))
-  const place = (ch, w, what) => {
-    const m = openWork[ch]
-    if (!m) return
-    const due = w.dueAt ? new Date(w.dueAt) : new Date(0)
-    if (w.campaign && pausedSet.has(String(w.campaign))) bump(m, 'paused', 'On paused campaigns', 1, { order: 3, tone: 'faint' })
-    else if (due < dayStart) bump(m, 'overdue', `Overdue ${what}`, 1, { order: 0, tone: 'bad' })
-    else if (due < dayEnd) bump(m, 'today', `Due today`, 1, { order: 1 })
-    else bump(m, 'upcoming', 'Upcoming', 1, { order: 2, tone: 'faint' })
-    if (!w.assignedTo && w.assignRole) unclaimed[ch]++
+  for (const w of openItems) {
+    const m = openWork[w.channel]
+    if (!m) continue
+    bump(m, w.bucket, OPEN_LABEL[w.bucket].label, 1, OPEN_LABEL[w.bucket].extra)
+    if (w.unclaimed) unclaimed[w.channel]++
   }
-  for (const t of openTasks) place(t.channel, t, '')
-  for (const m of openEmails) place('email', m, '')
-  for (const m of Object.values(openWork)) for (const l of m.values()) l.label = l.label.trim()
 
   /* ---- Steps skipped in range, by reason ---- */
   const skips = await Activity.find({ ...inRange, type: 'step_skipped' }).select('channel body user').limit(20000).lean()
@@ -509,7 +594,6 @@ router.get('/channels', async (req, res) => {
     if (skipped[s.channel]) bump(skipped[s.channel], r.group, label, 1)
     if (OUTREACH.includes(s.channel)) bump(skipped.all, r.group, label, 1)
   }
-
   const total = (m) => [...m.values()].reduce((a, l) => a + l.n, 0)
   const CH_LABEL = { linkedin: 'LinkedIn', email: 'Email', call: 'Call' }
 
@@ -519,7 +603,7 @@ router.get('/channels', async (req, res) => {
   /* LinkedIn: connections accepted in the range (from the task outcome or a
      logged reply), and contacts marked LinkedIn connected = Yes, all time. */
   const li = cards.linkedin
-  const accepted = (li.touches.get('invite_accepted')?.n || 0) + (li.notResponses.get('invite_accepted')?.n || 0)
+  const accepted = li.acceptedN || 0
   let connectedMatch = contactIds ? { _id: { $in: contactIds } } : {}
   if (campaignId) {
     const inCampaign = await Enrollment.distinct('contact', campaignFilter)
@@ -628,7 +712,7 @@ router.get('/tasks-worked', async (req, res) => {
   res.json(await tasksWorked(req, from, to))
 })
 
-async function tasksWorked(req, from, to) {
+async function tasksWorked(req, from, to, withIds = false) {
   const { AuditOp } = require('../lib/audit')
   const tz = reportTz(req)
   const filter = { at: { $gte: from, $lte: to }, kind: 'change', method: 'POST', changeCount: { $gt: 0 }, path: TASK_ACTION_PATH }
@@ -658,9 +742,9 @@ async function tasksWorked(req, from, to) {
   const totals = new Map() // whole period: each task once per person per column
   for (const op of ops) {
     let hit = null
-    for (const [rx, column] of TASK_ACTION) {
+    for (const [rx, column, kind] of TASK_ACTION) {
       const m = op.path.match(rx)
-      if (m) { hit = { id: m[1], column }; break }
+      if (m) { hit = { id: m[1], column, kind: kind || 'task' }; break }
     }
     if (!hit || (inCampaign && !inCampaign.has(hit.id))) continue
     const day = dayOf.format(op.at)
@@ -677,6 +761,13 @@ async function tasksWorked(req, from, to) {
     tot.worked.add(hit.id)
     tot[hit.column].add(hit.id)
     tot.days.add(day)
+    if (withIds) {
+      tot.kinds = tot.kinds || new Map()
+      tot.kinds.set(hit.id, hit.kind)
+      tot.last = tot.last || new Map()
+      tot.last.set(`${hit.column}|${hit.id}`, op.at)
+      tot.last.set(`worked|${hit.id}`, op.at)
+    }
   }
   const names = new Map((await User.find({ _id: { $in: [...totals.keys()] } }).select('name').lean()).map((u) => [String(u._id), u.name]))
   const sizes = (r) => ({ worked: r.worked.size, done: r.done.size, skipped: r.skipped.size, snoozed: r.snoozed.size, claimed: r.claimed.size })
@@ -689,7 +780,9 @@ async function tasksWorked(req, from, to) {
   const perRep = [...totals.values()]
     .map((r) => ({ user: r.user, name: names.get(r.user) || r.name || 'Unknown', ...sizes(r), activeDays: r.days.size }))
     .sort((a, b) => b.worked - a.worked || a.name.localeCompare(b.name))
-  return { rows: out, totals: perRep, timezone: tz }
+  const result = { rows: out, totals: perRep, timezone: tz }
+  if (withIds) result.sets = totals // per person: the task ids behind each column
+  return result
 }
 
 /* ---- Other work per person: everything else in the activity log ----
@@ -1089,20 +1182,21 @@ router.get('/reps', async (req, res) => {
      campaign is switched back on). Paused ones are counted separately. */
   const dayStart = startOfDay(reportTz(req))
   const pausedIds = await Campaign.find({ active: false }).distinct('_id')
-  const overdueBase = { status: 'pending', dueAt: { $lt: dayStart }, ...campFilter }
-  const NONE = { _id: null } // matches nothing
-  const pickedIsPaused = !!campFilter.campaign && pausedIds.some((id) => String(id) === String(campFilter.campaign))
-  const liveOnly = campFilter.campaign ? (pickedIsPaused ? NONE : {}) : (pausedIds.length ? { campaign: { $nin: pausedIds } } : {})
-  const pausedOnly = campFilter.campaign ? (pickedIsPaused ? {} : NONE) : (pausedIds.length ? { campaign: { $in: pausedIds } } : NONE)
-  const [overdue, overduePaused, completed, owned] = await Promise.all([
-    Task.aggregate([
-      { $match: { ...overdueBase, ...liveOnly } },
-      { $group: { _id: '$assignedTo', n: { $sum: 1 } } },
-    ]),
-    Task.aggregate([
-      { $match: { ...overdueBase, ...pausedOnly } },
-      { $group: { _id: '$assignedTo', n: { $sum: 1 } } },
-    ]),
+  // Overdue (live) and overdue-on-paused per person come from the same open
+  // tasks as the Open work columns (works with one or several campaigns picked).
+  const repOpen = await repOpenItems(req, campFilter)
+  const overdue = []
+  const overduePaused = []
+  {
+    const o = new Map(); const p = new Map()
+    for (const t of repOpen) {
+      if (t.bucket === 'overdue') o.set(t.user, (o.get(t.user) || 0) + 1)
+      if (t.bucket === 'paused' && t.overdue) p.set(t.user, (p.get(t.user) || 0) + 1)
+    }
+    for (const [k, n] of o) overdue.push({ _id: k, n })
+    for (const [k, n] of p) overduePaused.push({ _id: k, n })
+  }
+  const [completed, owned] = await Promise.all([
     Task.aggregate([
       { $match: { status: 'done', completedAt: { $gte: from, $lte: to }, ...campFilter } },
       { $group: { _id: '$completedBy', n: { $sum: 1 } } },
@@ -1171,20 +1265,17 @@ router.get('/reps', async (req, res) => {
     const k = String(g.user)
     const r = resultsBy.get(k) || { responses: 0, positive: 0, full: 0, partly: 0, none: 0, accepted: 0 }
     resultsBy.set(k, r)
-    if ((g.type === 'linkedin_action' && g.outcome === 'invite_accepted') || (g.type === 'reply_logged' && g.replyType === 'invite_accepted')) r.accepted += n
     if (g.type === 'lead_scraped') {
       if (g.outcome === 'found') r.full += n
       else if (g.outcome === 'partly_found') r.partly += n
       else r.none += n
       continue
     }
-    const key = g.type === 'reply_logged' ? (g.replyType || '') : (g.outcome || '')
-    const isResponse = g.type === 'call_logged' ? CALL_CONVERSATION.has(key)
-      : g.type === 'linkedin_action' ? /^replied_/.test(key)
-        : !NOT_A_RESPONSE.has(key)
-    if (!isResponse) continue
+    const rr = repResult(g)
+    if (rr.accepted) r.accepted += n
+    if (!rr.response) continue
     r.responses += n
-    if (POSITIVE_REPLY.has(key)) r.positive += n
+    if (rr.positive) r.positive += n
   }
 
   // Attempts due in the range per person, and what became of them.
@@ -1192,21 +1283,12 @@ router.get('/reps', async (req, res) => {
 
   /* Open tasks assigned to each person right now, split like My Day:
      overdue, due today, upcoming — and those on paused campaigns. */
-  const dayEnd = startOfDay(reportTz(req), 1)
-  const pausedSet = new Set(pausedIds.map(String))
   const openBy = new Map()
-  const openTasks = await Task.find({ status: 'pending', assignedTo: { $ne: null }, ...campFilter, ...(req.query.user ? { assignedTo: oid(req.query.user) } : {}) })
-    .select('assignedTo dueAt campaign').lean()
-  for (const t of openTasks) {
-    const k = String(t.assignedTo)
-    const o = openBy.get(k) || { total: 0, overdue: 0, today: 0, upcoming: 0, paused: 0 }
-    openBy.set(k, o)
+  for (const t of repOpen) {
+    const o = openBy.get(t.user) || { total: 0, overdue: 0, today: 0, upcoming: 0, paused: 0 }
+    openBy.set(t.user, o)
     o.total++
-    const due = t.dueAt ? new Date(t.dueAt) : new Date(0)
-    if (t.campaign && pausedSet.has(String(t.campaign))) o.paused++
-    else if (due < dayStart) o.overdue++
-    else if (due < dayEnd) o.today++
-    else o.upcoming++
+    o[t.bucket]++
   }
 
   // Tasks worked in the period (done, skipped, snoozed, claimed / put back).
@@ -1630,4 +1712,466 @@ router.get('/summary', async (req, res) => {
   })
 })
 
+/* ==================================================================== */
+/* The list behind a number                                             */
+/* ==================================================================== */
+/* Every clickable number in Reports opens a list of what it counted. Each
+ * list uses the same helpers / filters as its number (date range, picked
+ * campaigns, report timezone, the person, and what this user may see), so
+ * the list's total always equals the number. Rows link to the contact, deal
+ * or campaign. Read-only. At most 5,000 rows are sent (newest first). */
+const DRILL_MAX = 5000
+const COLS = {
+  activity: [
+    { key: 'at', label: 'When', type: 'datetime' }, { key: 'contact', label: 'Contact', link: 'contactLink' },
+    { key: 'company', label: 'Company' }, { key: 'what', label: 'What' }, { key: 'by', label: 'By' },
+    { key: 'campaign', label: 'Campaign', link: 'campaignLink' },
+  ],
+  work: [
+    { key: 'contact', label: 'Contact', link: 'contactLink' }, { key: 'company', label: 'Company' },
+    { key: 'item', label: 'Task / email' }, { key: 'channel', label: 'Channel' }, { key: 'due', label: 'Due', type: 'datetime' },
+    { key: 'status', label: 'Status' }, { key: 'assigned', label: 'Assigned to' }, { key: 'doneBy', label: 'Done by' },
+    { key: 'campaign', label: 'Campaign', link: 'campaignLink' },
+  ],
+  contact: [
+    { key: 'contact', label: 'Contact', link: 'contactLink' }, { key: 'company', label: 'Company' },
+    { key: 'status', label: 'Status now' }, { key: 'owner', label: 'Owner' }, { key: 'detail', label: '' },
+  ],
+  enrollment: [
+    { key: 'contact', label: 'Contact', link: 'contactLink' }, { key: 'company', label: 'Company' },
+    { key: 'campaign', label: 'Campaign', link: 'campaignLink' }, { key: 'stage', label: 'Stage now' },
+    { key: 'status', label: 'Status' }, { key: 'at', label: 'Enrolled', type: 'datetime' },
+  ],
+  deal: [
+    { key: 'deal', label: 'Deal', link: 'dealLink' }, { key: 'company', label: 'Company' }, { key: 'stage', label: 'Stage' },
+    { key: 'value', label: 'Value (TCV)', type: 'money' }, { key: 'owner', label: 'Owner' },
+    { key: 'date', label: 'Close / won date', type: 'date' }, { key: 'forecast', label: 'Forecast' },
+  ],
+}
+const CH_NAME = { call: 'Call', linkedin: 'LinkedIn', email: 'Email', scrape: 'Lead scraping', internal: 'To-do' }
+const idStr = (x) => (x && x._id ? String(x._id) : x ? String(x) : '')
+
+async function nameMaps({ contactIds = [], userIds = [], campaignIds = [] }) {
+  const uniq = (a) => [...new Set(a.filter(Boolean).map(String))].filter((x) => /^[0-9a-f]{24}$/i.test(x))
+  const statuses = new Map((await statusList()).map((x) => [x.value, x.label]))
+  const contacts = await Contact.find({ _id: { $in: uniq(contactIds) } }).select('firstName lastName companyName company owner status')
+    .populate('company', 'name').lean()
+  const users = await User.find({ _id: { $in: uniq([...userIds, ...contacts.map((c) => c.owner)]) } }).select('name').lean()
+  const camps = await Campaign.find({ _id: { $in: uniq(campaignIds) } }).select('name stages').lean()
+  const userName = new Map(users.map((u) => [String(u._id), u.name]))
+  return {
+    contact: new Map(contacts.map((c) => [String(c._id), {
+      name: [c.firstName, c.lastName].filter(Boolean).join(' ') || '(no name)',
+      company: c.company?.name || c.companyName || '',
+      status: statuses.get(c.status) || c.status || '',
+      owner: userName.get(String(c.owner)) || '',
+    }])),
+    user: userName,
+    campaign: new Map(camps.map((c) => [String(c._id), c])),
+  }
+}
+const contactCells = (m, id) => {
+  const c = m.contact.get(idStr(id))
+  return { contact: c?.name || (id ? 'Deleted contact' : '—'), company: c?.company || '', contactLink: c ? `/contacts/${idStr(id)}` : null }
+}
+const campaignCells = (m, id) => {
+  const c = m.campaign.get(idStr(id))
+  return { campaign: c?.name || '', campaignLink: c ? `/campaigns/${idStr(id)}` : null }
+}
+
+function describeActivity(a) {
+  const g = { type: a.type, channel: a.channel, outcome: a.outcome, replyType: a.meta?.replyType }
+  const k = classifyActivity(g)
+  const ch = CH_NAME[k.card] || CH_NAME[a.channel] || ''
+  switch (a.type) {
+    case 'call_logged': return `Call · ${k.touch?.label || 'logged'}`
+    case 'linkedin_action': return `LinkedIn task done · ${k.touch?.label || ''}`.replace(/ · $/, '')
+    case 'email_sent': return 'Email sent'
+    case 'email_failed': return 'Email failed to send'
+    case 'email_suppressed': return 'Email blocked (do not email)'
+    case 'reply_logged': return `${ch ? ch + ' reply' : 'Reply'} · ${k.response?.label || k.notResponse?.label || k.notTouch?.label || 'logged'}`
+    case 'lead_scraped': return `Lead scraped · ${k.touch?.label || ''}`
+    case 'step_skipped': return `Step skipped · ${skipReason(a).label}`
+    case 'status_change': return `Status → ${a.meta?.to || ''}`
+    default: return a.title || a.type
+  }
+}
+
+async function activityList(acts) {
+  acts = acts.sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt))
+  const shown = acts.slice(0, DRILL_MAX)
+  const m = await nameMaps({ contactIds: shown.map((a) => a.contact), userIds: shown.map((a) => a.user), campaignIds: shown.map((a) => a.campaign) })
+  return {
+    kind: 'activity', total: acts.length,
+    rows: shown.map((a) => ({
+      at: a.createdAt, ...contactCells(m, a.contact), what: describeActivity(a),
+      by: m.user.get(idStr(a.user)) || (a.user ? '' : 'Automatic'), ...campaignCells(m, a.campaign),
+    })),
+  }
+}
+const ACT_FIELDS = 'contact user campaign type channel outcome meta createdAt title body'
+
+const TASK_STATUS = { pending: 'Open', done: 'Done', skipped: 'Skipped', cancelled: 'Stopped (flow ended)' }
+const EMAIL_STATUS = { queued: 'Waiting to send', sent: 'Sent', failed: 'Failed to send', cancelled: 'Stopped (flow ended)', suppressed: 'Blocked (do not email)' }
+async function workList(items, extra = {}) {
+  const taskIds = items.filter((i) => i.kind === 'task').map((i) => i.id)
+  const emailIds = items.filter((i) => i.kind === 'email').map((i) => i.id)
+  const enrolIds = items.filter((i) => i.kind === 'enrollment').map((i) => i.id)
+  const [tasks, emails, enrols] = await Promise.all([
+    taskIds.length ? Task.find({ _id: { $in: taskIds } }).select('contact title channel dueAt status assignedTo assignRole completedBy completedAt campaign').lean() : [],
+    emailIds.length ? OutboxMessage.find({ _id: { $in: emailIds } }).select('contact subject dueAt status assignedTo assignRole sentBy sentAt campaign').lean() : [],
+    enrolIds.length ? Enrollment.find({ _id: { $in: enrolIds } }).select('contact campaign currentStageIndex status').lean() : [],
+  ])
+  const all = [...tasks.map((t) => ({ ...t, _k: 'task' })), ...emails.map((e) => ({ ...e, _k: 'email' })), ...enrols.map((e) => ({ ...e, _k: 'enrollment' }))]
+  const m = await nameMaps({
+    contactIds: all.map((w) => w.contact),
+    userIds: all.flatMap((w) => [w.assignedTo, w.completedBy, w.sentBy]),
+    campaignIds: all.map((w) => w.campaign),
+  })
+  const roleLabel = (r) => (r ? `${r.replace(/_/g, ' ')} queue` : '')
+  const rows = all.map((w) => {
+    const when = extra.when?.get(String(w._id))
+    if (w._k === 'enrollment') {
+      const camp = m.campaign.get(idStr(w.campaign))
+      return { ...contactCells(m, w.contact), item: `Skipped a step (${camp?.stages?.[w.currentStageIndex]?.name || 'campaign step'})`, channel: '', due: when || null, status: 'Step skipped', assigned: '', doneBy: '', ...campaignCells(m, w.campaign), _sort: when || 0 }
+    }
+    const isTask = w._k === 'task'
+    return {
+      ...contactCells(m, w.contact),
+      item: isTask ? (w.title || 'Task') : `Email: ${w.subject || '(no subject)'}`,
+      channel: isTask ? (CH_NAME[w.channel] || w.channel || '') : 'Email',
+      due: w.dueAt || null,
+      status: isTask ? (TASK_STATUS[w.status] || w.status) : (EMAIL_STATUS[w.status] || w.status),
+      assigned: m.user.get(idStr(w.assignedTo)) || roleLabel(w.assignRole),
+      doneBy: isTask ? (m.user.get(idStr(w.completedBy)) || '') : (m.user.get(idStr(w.sentBy)) || ''),
+      ...campaignCells(m, w.campaign),
+      _sort: when || w.dueAt || 0,
+    }
+  })
+  rows.sort((a, b) => new Date(b._sort || 0) - new Date(a._sort || 0))
+  rows.forEach((r) => { delete r._sort })
+  return { kind: 'work', total: items.length, rows: rows.slice(0, DRILL_MAX), columns: extra.columns }
+}
+
+async function contactList(ids, detailOf = null, detailLabel = '') {
+  const uniq = [...new Map(ids.map((x) => [idStr(x), x])).keys()]
+  const shown = uniq.slice(0, DRILL_MAX)
+  const m = await nameMaps({ contactIds: shown })
+  const rows = shown.map((id) => {
+    const c = m.contact.get(id)
+    return { ...contactCells(m, id), status: c?.status || '', owner: c?.owner || '', detail: detailOf ? detailOf(id) : '' }
+  }).sort((a, b) => a.contact.localeCompare(b.contact))
+  const columns = COLS.contact.map((c) => (c.key === 'detail' ? { ...c, label: detailLabel } : c)).filter((c) => c.key !== 'detail' || detailLabel)
+  return { kind: 'contact', total: uniq.length, rows, columns }
+}
+
+async function enrollmentList(enrols) {
+  enrols = enrols.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+  const shown = enrols.slice(0, DRILL_MAX)
+  const m = await nameMaps({ contactIds: shown.map((e) => e.contact), campaignIds: shown.map((e) => e.campaign) })
+  const ST = { active: 'Running', completed: 'Finished', exited: 'Exited early', paused: 'Paused' }
+  return {
+    kind: 'enrollment', total: enrols.length,
+    rows: shown.map((e) => {
+      const camp = m.campaign.get(idStr(e.campaign))
+      return { ...contactCells(m, e.contact), ...campaignCells(m, e.campaign), stage: camp?.stages?.[e.currentStageIndex]?.name || (e.currentStageIndex != null ? `Step ${e.currentStageIndex + 1}` : ''), status: ST[e.status] || e.status, at: e.createdAt }
+    }),
+  }
+}
+
+async function dealList(deals, dateOf = (d) => d.expectedCloseDate) {
+  const settings = await getSettings()
+  const stageName = new Map(stageList(settings).map((x) => [x.key, x.name]))
+  const shown = deals.slice(0, DRILL_MAX)
+  const ids = [...new Set(shown.flatMap((d) => [d.owner, d.company]).filter(Boolean).map(String))]
+  const [users, companies] = await Promise.all([
+    User.find({ _id: { $in: ids } }).select('name').lean(),
+    require('../db').Company.find({ _id: { $in: ids } }).select('name').lean(),
+  ])
+  const nm = new Map([...users, ...companies].map((x) => [String(x._id), x.name]))
+  const FC = { commit: 'Commit', best_case: 'Best case', pipeline: 'Pipeline', omitted: 'Omitted' }
+  const rows = shown.map((d) => ({
+    deal: d.name || 'Deal', dealLink: `/deals/${d._id}`, company: nm.get(idStr(d.company)) || '',
+    stage: d.status === 'won' ? 'Won' : d.status === 'lost' ? `Lost${d.lostReason ? ` · ${d.lostReason}` : ''}` : (stageName.get(d.stage) || d.stage || ''),
+    value: d.tcvUsd || 0, owner: nm.get(idStr(d.owner)) || '', date: dateOf(d) || null, forecast: FC[d.forecastCategory] || d.forecastCategory || '',
+  })).sort((a, b) => (b.value || 0) - (a.value || 0))
+  return { kind: 'deal', total: deals.length, rows, currency: settings.reportingCurrency || 'USD' }
+}
+const DEAL_FIELDS = 'name company owner stage status tcvUsd expectedCloseDate wonAt lostAt lostReason forecastCategory probability stageHistory'
+
+router.get('/drill', async (req, res) => {
+  const metric = String(req.query.metric || '')
+  const key = String(req.query.key || '')
+  const team = req.can('reports.viewTeam')
+  // Per-person numbers: without team visibility, only your own.
+  if (!team && /^rep_/.test(metric)) req.query.user = String(req.user._id)
+  const user = /^[0-9a-f]{24}$/i.test(String(req.query.user || '')) ? String(req.query.user) : null
+  const card = String(req.query.channel || '')
+  const { from, to } = range(req)
+  const campFilter = campaignMatch(req)
+  const inDates = { createdAt: { $gte: from, $lte: to } }
+  let out
+
+  if (/^rep_/.test(metric) && !user) return res.status(400).json({ error: 'Pick a person' })
+
+  switch (metric) {
+    /* ---------------- Per rep ---------------- */
+    case 'rep_outreach': {
+      const acts = await Activity.find({ ...inDates, type: { $in: TOUCH_TYPES }, user: oid(user), ...campFilter, channel: OUTREACH.includes(card) ? card : { $in: OUTREACH } }).select(ACT_FIELDS).lean()
+      out = await activityList(acts); break
+    }
+    case 'rep_responses':
+    case 'rep_accepted': {
+      const acts = (await Activity.find({ ...inDates, type: { $in: ['reply_logged', 'call_logged', 'linkedin_action'] }, user: oid(user), ...campFilter }).select(ACT_FIELDS).lean())
+        .filter((a) => {
+          const rr = repResult({ type: a.type, outcome: a.outcome, replyType: a.meta?.replyType })
+          if (metric === 'rep_accepted') return rr.accepted
+          return rr.response && (key === 'positive' ? rr.positive : key === 'other' ? !rr.positive : true)
+        })
+      out = await activityList(acts); break
+    }
+    case 'rep_scraped': {
+      const acts = (await Activity.find({ ...inDates, type: 'lead_scraped', user: oid(user), ...campFilter }).select(ACT_FIELDS).lean())
+        .filter((a) => !key || key === 'all' || (key === 'none' ? !['found', 'partly_found'].includes(a.outcome) : a.outcome === key))
+      out = await activityList(acts); break
+    }
+    case 'rep_meetings': {
+      const acts = await Activity.find({ ...inDates, user: oid(user), ...campFilter, $or: [{ 'meta.to': { $in: await meetingStatuses() } }, { outcome: 'meeting_booked' }] }).select('contact createdAt').sort({ createdAt: 1 }).lean()
+      const first = new Map(); for (const a of acts) if (!first.has(String(a.contact))) first.set(String(a.contact), a.createdAt)
+      out = await contactList([...first.keys()], (id) => first.get(id), 'Booked'); out.detailType = 'datetime'; break
+    }
+    case 'rep_reached': {
+      const ids = await Activity.distinct('contact', { ...inDates, type: { $in: TOUCH_TYPES }, user: oid(user), ...campFilter })
+      out = await contactList(ids); break
+    }
+    case 'rep_due': {
+      const { items } = await dueBreakdown({ from, to, campaignFilter: campFilter, userId: user })
+      out = await workList(items.filter((i) => !key || key === 'all' || i.bucket === key)); break
+    }
+    case 'rep_open': {
+      const items = (await repOpenItems(req, campFilter)).filter((t) => t.user === user && (!key || key === 'total' || t.bucket === key))
+      out = await workList(items); break
+    }
+    case 'rep_worked': {
+      const col = ['worked', 'done', 'skipped', 'snoozed', 'claimed'].includes(key) ? key : 'worked'
+      const r = (await tasksWorked(req, from, to, true)).sets?.get(user)
+      const ids = r ? [...r[col]] : []
+      const when = new Map(ids.map((id) => [id, r.last.get(`${col}|${id}`)]))
+      out = await workList(ids.map((id) => ({ kind: r.kinds.get(id) === 'enrollment' ? 'enrollment' : 'task', id })), { when })
+      out.columns = COLS.work.map((c) => (c.key === 'due' ? { key: 'due', label: 'Last action', type: 'datetime' } : c))
+      out.total = ids.length; break
+    }
+    case 'rep_owned': {
+      const owned = await Contact.find({ owner: oid(user) }).select('_id').lean()
+      let ids = owned.map((c) => String(c._id))
+      if (key === 'reached' || key === 'not_reached') {
+        const ever = new Set((await Activity.distinct('contact', { type: { $in: TOUCH_TYPES }, contact: { $in: ids } })).map(String))
+        ids = ids.filter((id) => (key === 'reached') === ever.has(id))
+      }
+      out = await contactList(ids); break
+    }
+
+    /* ---------------- Channels (visible contacts) ---------------- */
+    case 'ch_act': {
+      const contactIds = await visibleContactIds(req)
+      const section = String(req.query.section || 'touch')
+      const cards = card === 'all' ? OUTREACH : [card]
+      const acts = (await Activity.find({ ...withContactScope({ ...inDates, ...campFilter }, contactIds), type: { $in: [...TOUCH_TYPES, 'reply_logged', 'email_failed', 'email_suppressed', 'lead_scraped'] } }).select(ACT_FIELDS).lean())
+        .filter((a) => {
+          const k = classifyActivity({ type: a.type, channel: a.channel, outcome: a.outcome, replyType: a.meta?.replyType })
+          if (!cards.includes(k.card)) return false
+          if (section === 'accepted') return k.accepted
+          const line = k[section]
+          if (!line) return false
+          if (req.query.positive === '1') return !!line.positive
+          return !key || line.key === key
+        })
+      out = await activityList(acts); break
+    }
+    case 'ch_reached': {
+      const contactIds = await visibleContactIds(req)
+      const base = withContactScope({ ...inDates, ...campFilter }, contactIds)
+      let ids
+      if (card === 'scrape') ids = await Activity.distinct('contact', { ...base, type: 'lead_scraped' })
+      else if (card === 'all') ids = [...new Map((await Promise.all(OUTREACH.map((ch) => Activity.distinct('contact', { ...base, type: { $in: TOUCH_TYPES }, channel: ch })))).flat().map((id) => [String(id), id])).values()]
+      else ids = await Activity.distinct('contact', { ...base, type: { $in: TOUCH_TYPES }, channel: card })
+      if (key) {
+        const st = await Contact.find({ _id: { $in: ids } }).select('status').lean()
+        ids = st.filter((c) => (key === 'none' ? !c.status : c.status === key)).map((c) => c._id)
+      }
+      out = await contactList(ids); break
+    }
+    case 'ch_meetings': {
+      const contactIds = await visibleContactIds(req)
+      const { list } = await meetingAttribution(from, to, contactIds)
+      const pick = list.filter((b) => (card === 'all' ? (!key || b.channel === key) : b.channel === card))
+      const at = new Map(pick.map((b) => [String(b.contact), b.at]))
+      out = await contactList(pick.map((b) => b.contact), (id) => at.get(id), 'Booked'); out.detailType = 'datetime'; break
+    }
+    case 'ch_open': {
+      const contactIds = await visibleContactIds(req)
+      const items = (await openWorkItems(req, contactIds, campFilter))
+        .filter((w) => (card === 'all' ? OUTREACH.includes(w.channel) : w.channel === card) && (key === 'unclaimed' ? w.unclaimed : !key || w.bucket === key))
+      out = await workList(items); break
+    }
+    case 'ch_skipped': {
+      const contactIds = await visibleContactIds(req)
+      const acts = (await Activity.find({ ...withContactScope({ ...inDates, ...campFilter }, contactIds), type: 'step_skipped' }).select(ACT_FIELDS).limit(20000).lean())
+        .filter((a) => (card === 'all' ? OUTREACH.includes(a.channel) : a.channel === card) && (!key || skipReason(a).group === key))
+      out = await activityList(acts); break
+    }
+    case 'ch_due': {
+      const contactIds = await visibleContactIds(req)
+      const { items } = await dueBreakdown({ from, to, contactIds, campaignFilter: campFilter })
+      out = await workList(items.filter((i) => (card === 'all' || i.channel === card) && (!key || key === 'all' || i.bucket === key))); break
+    }
+    case 'ch_connected': {
+      const contactIds = await visibleContactIds(req)
+      const match = await linkedinConnectedMatch(await connectedScope(contactIds, campFilter))
+      out = await contactList(match ? (await Contact.find(match).select('_id').lean()).map((c) => c._id) : []); break
+    }
+
+    /* ---------------- Top cards ---------------- */
+    case 'sum_contacts': {
+      const contactIds = await visibleContactIds(req)
+      const q = { ...(contactIds ? { _id: { $in: contactIds } } : {}), ...(key === 'new' ? inDates : {}) }
+      const ids = (await Contact.find(q).select('_id createdAt').sort({ createdAt: -1 }).lean())
+      const at = new Map(ids.map((c) => [String(c._id), c.createdAt]))
+      out = await contactList(ids.map((c) => c._id), (id) => at.get(id), 'Added'); out.detailType = 'datetime'; break
+    }
+    case 'sum_enrolled': {
+      const contactIds = await visibleContactIds(req)
+      out = await enrollmentList(await Enrollment.find(contactIds ? { status: 'active', contact: { $in: contactIds } } : { status: 'active' }).select('contact campaign currentStageIndex status createdAt').lean()); break
+    }
+    case 'sum_outreach': {
+      const contactIds = await visibleContactIds(req)
+      out = await activityList(await Activity.find(withContactScope({ type: { $in: TOUCH_TYPES }, ...inDates }, contactIds)).select(ACT_FIELDS).lean()); break
+    }
+    case 'sum_due': {
+      const contactIds = await visibleContactIds(req)
+      const { items } = await dueBreakdown({ from, to, contactIds })
+      out = await workList(items.filter((i) => key !== 'done' || i.bucket === 'done')); break
+    }
+    case 'sum_meetings': {
+      const contactIds = await visibleContactIds(req)
+      out = await activityList(await Activity.find(withContactScope({ ...inDates, $or: [{ 'meta.to': { $in: await meetingStatuses() } }, { outcome: 'meeting_booked' }] }, contactIds)).select(ACT_FIELDS).lean()); break
+    }
+    case 'sum_deals': {
+      const dealScope = team ? {} : { owner: req.user._id }
+      const q = key === 'won' ? { ...dealScope, status: 'won', wonAt: { $gte: from, $lte: to } } : { ...dealScope, status: 'open' }
+      out = await dealList(await Deal.find(q).select(DEAL_FIELDS).lean(), (d) => (key === 'won' ? d.wonAt : d.expectedCloseDate)); break
+    }
+
+    /* ---------------- Scoreboard ---------------- */
+    case 'sb_emails': {
+      const q = key === 'queued' ? { status: 'queued' } : { status: 'sent', sentAt: { $gte: from, $lte: to } }
+      const emails = await OutboxMessage.find(q).select('_id').lean()
+      out = await workList(emails.map((e) => ({ kind: 'email', id: e._id }))); break
+    }
+    case 'sb_campaign': {
+      const contactIds = await visibleContactIds(req)
+      const cid = String(req.query.campaignId || '')
+      if (!/^[0-9a-f]{24}$/i.test(cid)) return res.status(400).json({ error: 'Pick a campaign' })
+      const q = withContactScope({ ...inDates, campaign: oid(cid) }, contactIds)
+      if (key === 'running') q.status = 'active'
+      else if (key === 'completed' || key === 'exited') q.status = key
+      out = await enrollmentList(await Enrollment.find(q).select('contact campaign currentStageIndex status createdAt').lean()); break
+    }
+
+    /* ---------------- Funnel ---------------- */
+    case 'fn_stage':
+    case 'fn_status': {
+      const cid = String(req.query.campaignId || '')
+      if (!/^[0-9a-f]{24}$/i.test(cid)) return res.status(400).json({ error: 'Pick a campaign' })
+      const contactIds = await visibleContactIds(req)
+      const match = { campaign: oid(cid), ...inDates }
+      if (contactIds) match.contact = { $in: contactIds }
+      const enrols = await Enrollment.find(match).select('contact campaign currentStageIndex status createdAt history.stageIndex').lean()
+      if (metric === 'fn_status') {
+        const ids = [...new Set(enrols.map((e) => String(e.contact)))]
+        const st = await Contact.find({ _id: { $in: ids } }).select('status').lean()
+        out = await contactList(st.filter((c) => (c.status || null) === (key || null)).map((c) => c._id)); break
+      }
+      const i = Number(req.query.stage)
+      const has = (e, n) => (e.history || []).some((h) => h.stageIndex === n)
+      const pick = enrols.filter((e) => {
+        if (key === 'here') return e.status === 'active' && e.currentStageIndex === i
+        if (key === 'went_on') return has(e, i) && has(e, i + 1)
+        if (key === 'stopped') return has(e, i) && !has(e, i + 1)
+        if (key === 'jumped') return has(e, i) && !has(e, i - 1)
+        return has(e, i) // reached
+      })
+      out = await enrollmentList(pick); break
+    }
+
+    /* ---------------- Pipeline ---------------- */
+    case 'pl_open':
+    case 'pl_stage':
+    case 'pl_closed':
+    case 'pl_reached':
+    case 'pl_lost_reason': {
+      const scope = req.query.owner ? { owner: oid(req.query.owner) } : {}
+      let deals
+      if (metric === 'pl_open') deals = await Deal.find({ ...scope, status: 'open', ...(key === 'weighted' ? { forecastCategory: { $ne: 'omitted' } } : {}) }).select(DEAL_FIELDS).lean()
+      else if (metric === 'pl_stage') deals = await Deal.find({ ...scope, status: 'open', stage: key }).select(DEAL_FIELDS).lean()
+      else if (metric === 'pl_reached') {
+        deals = (await Deal.find(scope).select(DEAL_FIELDS).lean()).filter((d) => (d.stageHistory || []).some((h) => h.stage === key) && (req.query.won !== '1' || d.status === 'won'))
+      } else {
+        deals = await Deal.find({ ...scope, status: { $in: ['won', 'lost'] }, $or: [{ wonAt: { $gte: from, $lte: to } }, { lostAt: { $gte: from, $lte: to } }] }).select(DEAL_FIELDS).lean()
+        if (metric === 'pl_lost_reason') deals = deals.filter((d) => d.status === 'lost' && (d.lostReason || 'Not recorded') === key)
+        else if (key === 'won' || key === 'lost') deals = deals.filter((d) => d.status === key)
+      }
+      out = await dealList(deals, (d) => (d.status === 'won' ? d.wonAt : d.status === 'lost' ? d.lostAt : d.expectedCloseDate)); break
+    }
+
+    /* ---------------- Forecast ---------------- */
+    case 'fc': {
+      const scope = req.query.owner ? { owner: oid(req.query.owner) } : {}
+      const { start, end, indexOf, months } = forecastWindow(req)
+      const m = req.query.month === undefined || req.query.month === '' ? null : Number(req.query.month)
+      if (key === 'undated') { out = await dealList(await Deal.find({ ...scope, status: 'open', expectedCloseDate: null }).select(DEAL_FIELDS).lean()); break }
+      if (key === 'overdue') { out = await dealList(await Deal.find({ ...scope, status: 'open', expectedCloseDate: { $ne: null, $lt: start } }).select(DEAL_FIELDS).lean()); break }
+      if (key === 'won') {
+        const won = (await Deal.find({ ...scope, status: 'won', wonAt: { $gte: start, $lt: end } }).select(DEAL_FIELDS).lean())
+          .filter((d) => { const i = indexOf(d.wonAt); return i >= 0 && i < months && (m === null || i === m) })
+        out = await dealList(won, (d) => d.wonAt); break
+      }
+      const open = (await Deal.find({ ...scope, status: 'open', expectedCloseDate: { $gte: start, $lt: end } }).select(DEAL_FIELDS).lean())
+        .filter((d) => { const i = indexOf(d.expectedCloseDate); return i >= 0 && i < months && (m === null || i === m) })
+        .filter((d) => {
+          const fc = d.forecastCategory
+          if (key === 'commit') return fc === 'commit'
+          if (key === 'best_case') return fc === 'best_case'
+          if (key === 'commit_best') return fc === 'commit' || fc === 'best_case'
+          if (key === 'omitted') return fc === 'omitted'
+          if (key === 'pipeline') return fc !== 'commit' && fc !== 'best_case' && fc !== 'omitted'
+          if (key === 'weighted') return fc !== 'omitted'
+          return true
+        })
+      out = await dealList(open); break
+    }
+    default:
+      return res.status(400).json({ error: 'Unknown number' })
+  }
+  res.json({ ...out, columns: out.columns || COLS[out.kind], truncated: out.total > (out.rows?.length || 0) })
+})
+
+/* The forecast's month window, exactly as the Forecast report builds it. */
+function forecastWindow(req) {
+  const months = Math.min(12, Math.max(1, parseInt(req.query.months, 10) || 6))
+  const start = new Date()
+  start.setDate(1)
+  start.setHours(0, 0, 0, 0)
+  const end = new Date(start)
+  end.setMonth(end.getMonth() + months)
+  const indexOf = (date) => {
+    const d = new Date(date)
+    return (d.getFullYear() - start.getFullYear()) * 12 + (d.getMonth() - start.getMonth())
+  }
+  return { months, start, end, indexOf }
+}
+
 module.exports = router
+// Shared with My Day's card lists (routes/work.js).
+module.exports.workList = workList
+module.exports.COLS = COLS

@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { DrillProvider, Num } from '../components/DrillList.jsx'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -152,7 +153,7 @@ export default function Reports() {
       ])
       if (req !== latest.current) return // a newer tab/filter was picked meanwhile
       setSummary(sum)
-      setData({ key, value: main })
+      setData({ key, value: main, range: { ...range, campaign: campaign || undefined } })
     } catch (err) {
       if (req !== latest.current) return
       toast.error(err.message)
@@ -163,6 +164,9 @@ export default function Reports() {
   }, [tab, campaign, days, cFrom, cTo, tz]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load() }, [load])
+
+  // Lists behind the numbers use exactly the range the numbers were loaded with.
+  const drillBase = useMemo(() => data?.range || {}, [data])
 
   return (
     <>
@@ -208,27 +212,28 @@ export default function Reports() {
       </div>
 
       <ReportTz.Provider value={tz}>
+      <DrillProvider base={drillBase} timeZone={tz}>
       <div className="page">
         {summary && (
           <div className="grid grid-3" style={{ marginBottom: 18 }}>
             <div className="stat">
               <div className="stat-label">Contacts</div>
-              <div className="stat-value">{num(summary.totalContacts)}</div>
-              <div className="stat-sub">+{num(summary.newContacts)} added in range</div>
+              <div className="stat-value"><Num n={summary.totalContacts} drill={{ metric: 'sum_contacts' }} title="Contacts" /></div>
+              <div className="stat-sub">+<Num n={summary.newContacts} drill={{ metric: 'sum_contacts', key: 'new' }} title="Contacts added in range" /> added in range</div>
             </div>
             <div className="stat">
               <div className="stat-label">In campaigns</div>
-              <div className="stat-value">{num(summary.activeEnrollments)}</div>
+              <div className="stat-value"><Num n={summary.activeEnrollments} drill={{ metric: 'sum_enrolled' }} title="In campaigns · active enrolments" /></div>
               <div className="stat-sub">active enrollments</div>
             </div>
             <div className="stat">
               <div className="stat-label">Outreach done</div>
-              <div className="stat-value">{num(summary.touches)}</div>
+              <div className="stat-value"><Num n={summary.touches} drill={{ metric: 'sum_outreach' }} title="Outreach done" /></div>
               <div className="stat-sub">
                 emails, messages and calls
                 {summary.attemptsDue !== undefined && (
                   <div title="Outreach due: calls, LinkedIn tasks and emails scheduled in this range, and how many of them were done">
-                    Outreach due: <strong>{num(summary.attemptsCompleted)}</strong> done of {num(summary.attemptsDue)}
+                    Outreach due: <strong><Num n={summary.attemptsCompleted} drill={{ metric: 'sum_due', key: 'done' }} title="Outreach due · Done" /></strong> done of <Num n={summary.attemptsDue} drill={{ metric: 'sum_due' }} title="Outreach due" />
                     {summary.attemptsDue > 0 && <> · {pct(Math.round((summary.attemptsCompleted / summary.attemptsDue) * 1000) / 10)}</>}
                   </div>
                 )}
@@ -237,23 +242,23 @@ export default function Reports() {
             <div className="stat">
               <div className="stat-label">Open pipeline</div>
               <div className="stat-value">
-                {money(summary.pipeline?.tcvUsd ?? 0, summary.reportingCurrency, { compact: true })}
+                <Num n={summary.pipeline?.openCount ?? 0} drill={{ metric: 'sum_deals', key: 'open' }} title="Open pipeline">{money(summary.pipeline?.tcvUsd ?? 0, summary.reportingCurrency, { compact: true })}</Num>
               </div>
               <div className="stat-sub">
-                {num(summary.pipeline?.openCount ?? 0)} deals ·{' '}
+                <Num n={summary.pipeline?.openCount ?? 0} drill={{ metric: 'sum_deals', key: 'open' }} title="Open pipeline" /> deals ·{' '}
                 {money(summary.pipeline?.weightedUsd ?? 0, summary.reportingCurrency, { compact: true })} weighted
               </div>
             </div>
             <div className="stat">
               <div className="stat-label">Won in range</div>
               <div className="stat-value" style={{ color: 'var(--ok)' }}>
-                {money(summary.won?.tcvUsd ?? 0, summary.reportingCurrency, { compact: true })}
+                <Num n={summary.won?.count ?? 0} drill={{ metric: 'sum_deals', key: 'won' }} title="Won in range">{money(summary.won?.tcvUsd ?? 0, summary.reportingCurrency, { compact: true })}</Num>
               </div>
-              <div className="stat-sub">{num(summary.won?.count ?? 0)} deals closed</div>
+              <div className="stat-sub"><Num n={summary.won?.count ?? 0} drill={{ metric: 'sum_deals', key: 'won' }} title="Won in range" /> deals closed</div>
             </div>
             <div className="stat">
               <div className="stat-label">Meetings booked</div>
-              <div className="stat-value" style={{ color: 'var(--ok)' }}>{num(summary.meetings)}</div>
+              <div className="stat-value" style={{ color: 'var(--ok)' }}><Num n={summary.meetings} drill={{ metric: 'sum_meetings' }} title="Meetings booked" /></div>
               <div className="stat-sub">
                 {summary.touches > 0 && summary.meetings > 0
                   ? `${Math.round(summary.touches / summary.meetings)} outreach each`
@@ -286,6 +291,7 @@ export default function Reports() {
           </>
         )}
       </div>
+      </DrillProvider>
       </ReportTz.Provider>
     </>
   )
@@ -346,7 +352,7 @@ function FunnelOne({ data }) {
       <div className="card">
         <div className="card-head">
           <h2 style={{ flex: 1 }}>{data.campaign.name} — stage by stage</h2>
-          <span className="small faint">{num(data.topOfFunnel)} contacts started</span>
+          <span className="small faint"><Num n={data.topOfFunnel} drill={{ metric: 'fn_stage', campaignId: data.campaign.id, stage: 0 }} title={`${data.campaign.name} · Started`} /> contacts started</span>
         </div>
         <div className="card-body">
           <FunnelChart stages={data.stages} />
@@ -375,15 +381,15 @@ function FunnelOne({ data }) {
                     <td className="faint">{s.index + 1}</td>
                     <td className="strong">{s.name}</td>
                     <td><Channel value={s.channel} /></td>
-                    <td className="right">{num(s.entered)}</td>
-                    <td className="right">{num(s.currentlyHere)}</td>
-                    <td className="right">{num(s.advancedToNext)}</td>
+                    <td className="right"><Num n={s.entered} drill={{ metric: 'fn_stage', campaignId: data.campaign.id, stage: s.index }} title={`${data.campaign.name} · ${s.name} · Reached`} /></td>
+                    <td className="right"><Num n={s.currentlyHere} drill={{ metric: 'fn_stage', campaignId: data.campaign.id, stage: s.index, key: 'here' }} title={`${data.campaign.name} · ${s.name} · Here now`} /></td>
+                    <td className="right"><Num n={s.advancedToNext} drill={{ metric: 'fn_stage', campaignId: data.campaign.id, stage: s.index, key: 'went_on' }} title={`${data.campaign.name} · ${s.name} · Went on`} /></td>
                     <td className="right strong"
                       style={{ color: s.stepConversion != null && s.stepConversion < 50 ? 'var(--danger)' : undefined }}>
                       {pct(s.stepConversion)}
                     </td>
-                    <td className="right faint">{s.stepConversion == null ? '—' : num(s.dropOff)}</td>
-                    <td className="right faint">{s.enteredOutOfSequence ? num(s.enteredOutOfSequence) : '—'}</td>
+                    <td className="right faint">{s.stepConversion == null ? '—' : <Num n={s.dropOff} drill={{ metric: 'fn_stage', campaignId: data.campaign.id, stage: s.index, key: 'stopped' }} title={`${data.campaign.name} · ${s.name} · Stopped`} />}</td>
+                    <td className="right faint">{s.enteredOutOfSequence ? <Num n={s.enteredOutOfSequence} drill={{ metric: 'fn_stage', campaignId: data.campaign.id, stage: s.index, key: 'jumped' }} title={`${data.campaign.name} · ${s.name} · Jumped in`} /> : '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -401,7 +407,8 @@ function FunnelOne({ data }) {
         <div className="card">
           <div className="card-head"><h2>Where they ended up</h2></div>
           <div className="card-body">
-            <Donut slices={data.outcomes.map((o) => ({ label: o.label, value: o.n, color: o.color }))} />
+            <Donut slices={data.outcomes.map((o) => ({ label: o.label, value: o.n, color: o.color, status: o.status }))}
+              renderValue={(sl) => <Num n={sl.value} drill={{ metric: 'fn_status', campaignId: data.campaign.id, key: sl.status || '' }} title={`${data.campaign.name} · ${sl.label}`} />} />
             <div className="hint" style={{ marginTop: 12 }}>
               Current status of every contact that has ever been in this campaign.
             </div>
@@ -472,12 +479,13 @@ function ChannelsReport({ data }) {
 }
 
 /* One total with its breakdown underneath, always shown. */
-function TotalBlock({ label, n, lines = [], notCounted = [], extra, after, dot = false, empty = 'None' }) {
+function TotalBlock({ label, n, lines = [], notCounted = [], extra, after, dot = false, empty = 'None', drill, lineDrill, notDrill, where = '' }) {
+  const t = (x) => [where, label, x].filter(Boolean).join(' · ')
   return (
     <div className="ch-total">
       <div className="ch-total-head">
         <span>{label}</span>
-        <span className="ch-total-n">{num(n)}</span>
+        <span className="ch-total-n"><Num n={n} drill={drill} title={t()} /></span>
       </div>
       {extra}
       {lines.length === 0 && notCounted.length === 0 && empty && <div className="ch-line faint">{empty}</div>}
@@ -485,7 +493,7 @@ function TotalBlock({ label, n, lines = [], notCounted = [], extra, after, dot =
         <div className={`ch-line${l.tone ? ` tone-${l.tone}` : ''}`} key={l.key}>
           {dot && <span className="status-dot" style={{ background: l.color }} />}
           <span className="ch-line-label">{l.label}{l.positive ? <span className="ch-pos" title="Positive">●</span> : null}</span>
-          <span className="ch-line-n">{num(l.n)}</span>
+          <span className="ch-line-n"><Num n={l.n} drill={lineDrill?.(l)} title={t(l.label)} /></span>
         </div>
       ))}
       {after}
@@ -495,7 +503,7 @@ function TotalBlock({ label, n, lines = [], notCounted = [], extra, after, dot =
           {notCounted.map((l) => (
             <div className="ch-line faint" key={l.key}>
               <span className="ch-line-label">{l.label}</span>
-              <span className="ch-line-n">{num(l.n)}</span>
+              <span className="ch-line-n"><Num n={l.n} drill={notDrill?.(l)} title={t(l.label)} /></span>
             </div>
           ))}
         </>
@@ -506,6 +514,9 @@ function TotalBlock({ label, n, lines = [], notCounted = [], extra, after, dot =
 
 function ChannelCard({ r, title, sub }) {
   const color = CHANNEL_COLOR[r.channel] || 'var(--text)'
+  const ch = r.channel // 'all' for the All channels card
+  const isAll = ch === 'all'
+  const where = title || ({ call: 'Call', email: 'Email', linkedin: 'LinkedIn' }[ch])
   return (
     <div className="card channel-card">
       <div className="card-head">
@@ -515,64 +526,82 @@ function ChannelCard({ r, title, sub }) {
       </div>
       <div className="card-body">
         <div className="row" style={{ alignItems: 'baseline', gap: 8 }}>
-          <div className="stat-value" style={{ color }}>{num(r.meetings)}</div>
+          <div className="stat-value" style={{ color }}><Num n={r.meetings} drill={{ metric: 'ch_meetings', channel: ch }} title={`${where} · Meetings booked`} /></div>
           <div className="stat-label">Meetings booked</div>
         </div>
         <div className="small faint" style={{ marginBottom: 6 }}>
           Response rate {pct(r.responseRate)} · Meeting rate {pct(r.meetingRate)} · {r.touchesPerMeeting ?? '—'} outreach per meeting
         </div>
         {r.meetingLines && r.meetingLines.length > 0 && (
-          <TotalBlock label="Meetings by channel" n={r.meetings} lines={r.meetingLines} />
+          <TotalBlock where={where} label="Meetings by channel" n={r.meetings} lines={r.meetingLines}
+            drill={{ metric: 'ch_meetings', channel: 'all' }} lineDrill={(l) => ({ metric: 'ch_meetings', channel: 'all', key: l.key })} />
         )}
-        <TotalBlock label="Outreach done" n={r.touches.n} lines={r.touches.lines} notCounted={r.touches.notCounted} />
+        <TotalBlock where={where} label="Outreach done" n={r.touches.n} lines={r.touches.lines} notCounted={r.touches.notCounted}
+          drill={{ metric: 'ch_act', channel: ch, section: 'touch' }}
+          lineDrill={(l) => (isAll ? { metric: 'ch_act', channel: l.key, section: 'touch' } : { metric: 'ch_act', channel: ch, section: 'touch', key: l.key })}
+          notDrill={(l) => ({ metric: 'ch_act', channel: ch, section: 'notTouch', key: l.key })} />
         {r.due && (
           <TotalBlock
+            where={where}
             label="Outreach due (in range)"
             n={r.due.n}
             lines={r.due.lines}
+            drill={{ metric: 'ch_due', channel: ch }}
+            lineDrill={(l) => ({ metric: 'ch_due', channel: ch, key: l.key })}
             empty="Nothing was due"
             after={r.due.n > 0 ? <div className="ch-line faint"><span className="ch-line-label">completion rate</span><span className="ch-line-n">{pct(Math.round((r.due.done / r.due.n) * 1000) / 10)}</span></div> : null}
           />
         )}
         {r.accepted && (
           <TotalBlock
+            where={where}
             label="Connections accepted"
             n={r.accepted.n}
+            drill={{ metric: 'ch_act', channel: 'linkedin', section: 'accepted' }}
             empty=""
             after={(
               <>
                 <div className="ch-line"><span className="ch-line-label" title="Accepted ÷ LinkedIn tasks done in this range">acceptance rate</span><span className="ch-line-n">{pct(r.accepted.rate)}</span></div>
                 <div className="ch-line" title="Contacts whose LinkedIn connected field is Yes: set when an invite is accepted, by import or by hand. Not filtered by date.">
                   <span className="ch-line-label">contacts LinkedIn connected (all time)</span>
-                  <span className="ch-line-n strong">{r.connected.missingField ? '—' : num(r.connected.n)}</span>
+                  <span className="ch-line-n strong">{r.connected.missingField ? '—' : <Num n={r.connected.n} drill={{ metric: 'ch_connected' }} title="Contacts LinkedIn connected (all time)" />}</span>
                 </div>
                 {r.connected.missingField && <div className="ch-line faint"><span className="ch-line-label">No “LinkedIn connected” contact field is set up</span></div>}
               </>
             )}
           />
         )}
-        <TotalBlock label="Contacts reached — status now" n={r.contacts.n} lines={r.contacts.lines} dot />
+        <TotalBlock where={where} label="Contacts reached — status now" n={r.contacts.n} lines={r.contacts.lines} dot
+          drill={{ metric: 'ch_reached', channel: ch }} lineDrill={(l) => ({ metric: 'ch_reached', channel: ch, key: l.key })} />
         <TotalBlock
+          where={where}
           label="Responses"
           n={r.responses.n}
           lines={r.responses.lines}
           notCounted={r.responses.notCounted}
-          extra={r.responses.n > 0 ? <div className="ch-line"><span className="ch-line-label">of which positive</span><span className="ch-line-n strong">{num(r.responses.positive)}</span></div> : null}
+          drill={{ metric: 'ch_act', channel: ch, section: 'response' }}
+          lineDrill={(l) => (isAll ? { metric: 'ch_act', channel: l.key, section: 'response' } : { metric: 'ch_act', channel: ch, section: 'response', key: l.key })}
+          notDrill={(l) => ({ metric: 'ch_act', channel: ch, section: 'notResponse', key: l.key })}
+          extra={r.responses.n > 0 ? <div className="ch-line"><span className="ch-line-label">of which positive</span><span className="ch-line-n strong"><Num n={r.responses.positive} drill={{ metric: 'ch_act', channel: ch, section: 'response', positive: '1' }} title={`${where} · Positive responses`} /></span></div> : null}
         />
-        <OpenWorkBlock w={r.openWork} />
-        <TotalBlock label="Steps skipped" n={r.skipped.n} lines={r.skipped.lines} />
+        <OpenWorkBlock w={r.openWork} ch={ch} where={where} />
+        <TotalBlock where={where} label="Steps skipped" n={r.skipped.n} lines={r.skipped.lines}
+          drill={{ metric: 'ch_skipped', channel: ch }} lineDrill={(l) => ({ metric: 'ch_skipped', channel: ch, key: l.key })} />
       </div>
     </div>
   )
 }
 
-function OpenWorkBlock({ w }) {
+function OpenWorkBlock({ w, ch, where }) {
   return (
     <TotalBlock
+      where={where}
       label="Open work (right now)"
       n={w.n}
       lines={w.lines}
-      after={w.unclaimed > 0 ? <div className="ch-line faint"><span className="ch-line-label">waiting unclaimed in a shared queue</span><span className="ch-line-n">{num(w.unclaimed)}</span></div> : null}
+      drill={{ metric: 'ch_open', channel: ch }}
+      lineDrill={(l) => ({ metric: 'ch_open', channel: ch, key: l.key })}
+      after={w.unclaimed > 0 ? <div className="ch-line faint"><span className="ch-line-label">waiting unclaimed in a shared queue</span><span className="ch-line-n"><Num n={w.unclaimed} drill={{ metric: 'ch_open', channel: ch, key: 'unclaimed' }} title={`${where} · Unclaimed in a shared queue`} /></span></div> : null}
     />
   )
 }
@@ -587,13 +616,16 @@ function ScrapeCard({ r }) {
       </div>
       <div className="card-body">
         <div className="row" style={{ alignItems: 'baseline', gap: 8 }}>
-          <div className="stat-value" style={{ color: CHANNEL_COLOR.scrape }}>{num(r.done.n)}</div>
+          <div className="stat-value" style={{ color: CHANNEL_COLOR.scrape }}><Num n={r.done.n} drill={{ metric: 'ch_act', channel: 'scrape', section: 'touch' }} title="Lead scraping · Tasks done" /></div>
           <div className="stat-label">Scraping tasks done</div>
         </div>
-        <TotalBlock label="Results" n={r.done.n} lines={r.done.lines} />
-        <TotalBlock label="Contacts worked — status now" n={r.contacts.n} lines={r.contacts.lines} dot />
-        <OpenWorkBlock w={r.openWork} />
-        <TotalBlock label="Steps skipped" n={r.skipped.n} lines={r.skipped.lines} />
+        <TotalBlock where="Lead scraping" label="Results" n={r.done.n} lines={r.done.lines}
+          drill={{ metric: 'ch_act', channel: 'scrape', section: 'touch' }} lineDrill={(l) => ({ metric: 'ch_act', channel: 'scrape', section: 'touch', key: l.key })} />
+        <TotalBlock where="Lead scraping" label="Contacts worked — status now" n={r.contacts.n} lines={r.contacts.lines} dot
+          drill={{ metric: 'ch_reached', channel: 'scrape' }} lineDrill={(l) => ({ metric: 'ch_reached', channel: 'scrape', key: l.key })} />
+        <OpenWorkBlock w={r.openWork} ch="scrape" where="Lead scraping" />
+        <TotalBlock where="Lead scraping" label="Steps skipped" n={r.skipped.n} lines={r.skipped.lines}
+          drill={{ metric: 'ch_skipped', channel: 'scrape' }} lineDrill={(l) => ({ metric: 'ch_skipped', channel: 'scrape', key: l.key })} />
       </div>
     </div>
   )
@@ -606,87 +638,68 @@ const share = (a, b) => (b ? pct(Math.round((a / b) * 1000) / 10) : '—')
 
 /* Per rep: each group starts with its total (bold), then what makes it up.
  * `sum` says how the Team total row adds it up (false = leave blank). */
-function repGroups(setOverdueFor) {
+function repGroups() {
   return [
     { title: 'Outreach done', hint: 'In the date range', cols: [
-      { label: 'Total', total: true, title: 'Outreach this person completed in the range, wherever it was scheduled: LinkedIn tasks done + emails sent + calls made', v: (r) => r.touches },
-      { label: 'LinkedIn tasks done', title: 'LinkedIn tasks this person marked done', v: (r) => r.byChannel.linkedin },
-      { label: 'Emails sent', title: 'Emails this person sent from Ready to Send', v: (r) => r.byChannel.email },
-      { label: 'Calls made', title: 'Calls this person logged with a result (any result, incl. No answer)', v: (r) => r.byChannel.call },
+      { label: 'Total', total: true, title: 'Outreach this person completed in the range, wherever it was scheduled: LinkedIn tasks done + emails sent + calls made', v: (r) => r.touches, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id }) },
+      { label: 'LinkedIn tasks done', title: 'LinkedIn tasks this person marked done', v: (r) => r.byChannel.linkedin, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id, channel: 'linkedin' }) },
+      { label: 'Emails sent', title: 'Emails this person sent from Ready to Send', v: (r) => r.byChannel.email, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id, channel: 'email' }) },
+      { label: 'Calls made', title: 'Calls this person logged with a result (any result, incl. No answer)', v: (r) => r.byChannel.call, drill: (r) => ({ metric: 'rep_outreach', user: r.user.id, channel: 'call' }) },
     ] },
     { title: 'Outreach due', hint: 'In the date range', cols: [
-      { label: 'Due', total: true, title: 'Calls, LinkedIn tasks and emails that were due in the range (by who completed them, otherwise who they are assigned to)', v: (r) => r.due?.due || 0 },
-      { label: 'Done', title: 'Of the outreach due in the range, how much was done', v: (r) => r.due?.done || 0, color: (r) => (r.due?.done ? 'var(--ok)' : undefined) },
-      { label: 'Skipped', v: (r) => r.due?.skipped || 0 },
-      { label: 'Stopped', title: 'The flow ended before this step (they replied, were moved, removed…)', v: (r) => r.due?.stopped || 0 },
-      { label: 'Not done yet', title: 'Still waiting: overdue, or due later today', v: (r) => r.due?.open || 0, color: (r) => (r.due?.open ? 'var(--danger)' : undefined) },
+      { label: 'Due', total: true, title: 'Calls, LinkedIn tasks and emails that were due in the range (by who completed them, otherwise who they are assigned to)', v: (r) => r.due?.due || 0, drill: (r) => ({ metric: 'rep_due', user: r.user.id }) },
+      { label: 'Done', title: 'Of the outreach due in the range, how much was done', v: (r) => r.due?.done || 0, drill: (r) => ({ metric: 'rep_due', user: r.user.id, key: 'done' }), color: (r) => (r.due?.done ? 'var(--ok)' : undefined) },
+      { label: 'Skipped', v: (r) => r.due?.skipped || 0, drill: (r) => ({ metric: 'rep_due', user: r.user.id, key: 'skipped' }) },
+      { label: 'Stopped', title: 'The flow ended before this step (they replied, were moved, removed…)', v: (r) => r.due?.stopped || 0, drill: (r) => ({ metric: 'rep_due', user: r.user.id, key: 'stopped' }) },
+      { label: 'Not done yet', title: 'Still waiting: overdue, or due later today', v: (r) => r.due?.open || 0, drill: (r) => ({ metric: 'rep_due', user: r.user.id, key: 'open' }), color: (r) => (r.due?.open ? 'var(--danger)' : undefined) },
       { label: 'Done %', title: 'Done ÷ due', v: (r) => r.due?.done || 0, show: (r) => share(r.due?.done || 0, r.due?.due || 0), sum: (rows, s) => share(s((r) => r.due?.done), s((r) => r.due?.due)) },
     ] },
     { title: 'LinkedIn connections', cols: [
-      { label: 'Accepted', total: true, title: 'Connection invites accepted (logged on a LinkedIn task or as a reply) in the date range', v: (r) => r.linkedinAccepted || 0 },
+      { label: 'Accepted', total: true, title: 'Connection invites accepted (logged on a LinkedIn task or as a reply) in the date range', v: (r) => r.linkedinAccepted || 0, drill: (r) => ({ metric: 'rep_accepted', user: r.user.id }) },
       { label: 'Accept rate', title: 'Accepted ÷ LinkedIn tasks done', v: (r) => r.linkedinAccepted || 0, show: (r) => share(r.linkedinAccepted || 0, r.byChannel.linkedin), sum: (rows, s) => share(s((r) => r.linkedinAccepted), s((r) => r.byChannel.linkedin)) },
     ] },
     { title: 'Responses', cols: [
-      { label: 'Responses', total: true, title: 'A call conversation (Connected, Callback, Meeting booked, Not interested, Not now), or a LinkedIn / email reply from a person', v: (r) => r.responses || 0 },
-      { label: 'Positive', title: 'Connected, Callback requested, Meeting booked, Positive reply, Replied positive', v: (r) => r.responsesPositive || 0 },
-      { label: 'Other', title: 'Not interested, Not now, questions and other replies', v: (r) => (r.responses || 0) - (r.responsesPositive || 0) },
+      { label: 'Responses', total: true, title: 'A call conversation (Connected, Callback, Meeting booked, Not interested, Not now), or a LinkedIn / email reply from a person', v: (r) => r.responses || 0, drill: (r) => ({ metric: 'rep_responses', user: r.user.id }) },
+      { label: 'Positive', title: 'Connected, Callback requested, Meeting booked, Positive reply, Replied positive', v: (r) => r.responsesPositive || 0, drill: (r) => ({ metric: 'rep_responses', user: r.user.id, key: 'positive' }) },
+      { label: 'Other', title: 'Not interested, Not now, questions and other replies', v: (r) => (r.responses || 0) - (r.responsesPositive || 0), drill: (r) => ({ metric: 'rep_responses', user: r.user.id, key: 'other' }) },
       { label: 'Rate', title: 'Responses ÷ outreach done', v: (r) => r.responses || 0, show: (r) => share(r.responses || 0, r.touches), sum: (rows, s) => share(s((r) => r.responses), s((r) => r.touches)) },
     ] },
     { title: 'Meetings', cols: [
-      { label: 'Meetings', total: true, title: 'Contacts moved to Meeting booked by this person', v: (r) => r.meetingsBooked, color: (r) => (r.meetingsBooked ? 'var(--ok)' : undefined) },
-      { label: 'Contacts reached', title: 'Different contacts this person did outreach to', v: (r) => r.contactsTouched, sum: false },
+      { label: 'Meetings', total: true, title: 'Contacts moved to Meeting booked by this person', v: (r) => r.meetingsBooked, drill: (r) => ({ metric: 'rep_meetings', user: r.user.id }), color: (r) => (r.meetingsBooked ? 'var(--ok)' : undefined) },
+      { label: 'Contacts reached', title: 'Different contacts this person did outreach to', v: (r) => r.contactsTouched, sum: false, drill: (r) => ({ metric: 'rep_reached', user: r.user.id }) },
       { label: 'Conv.', title: 'Meetings ÷ contacts reached', v: (r) => r.conversionRate, show: (r) => pct(r.conversionRate), sum: false },
     ] },
     { title: 'Tasks worked', cols: [
-      { label: 'Worked', total: true, title: 'Different tasks this person did anything to in this period. One task can show in more than one column (e.g. claimed, then done).', v: (r) => r.tasksWorked || 0, cellTitle: (r) => (r.activeDays ? `${r.activeDays} active day${r.activeDays === 1 ? '' : 's'} · ${(r.tasksWorked / r.activeDays).toFixed(1)} a day` : undefined) },
-      { label: 'Done', title: 'Mark done, Log call & close, Save & close', v: (r) => r.tasksDone || 0 },
-      { label: 'Skipped', title: 'Skip task or Skip step', v: (r) => r.tasksSkipped || 0 },
-      { label: 'Snoozed', title: 'Snoozed 1 day or 1 week', v: (r) => r.tasksSnoozed || 0 },
-      { label: 'Claimed', title: 'Claimed from a shared queue, or put back in it', v: (r) => r.tasksClaimed || 0 },
+      { label: 'Worked', total: true, title: 'Different tasks this person did anything to in this period. One task can show in more than one column (e.g. claimed, then done).', v: (r) => r.tasksWorked || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'worked' }), cellTitle: (r) => (r.activeDays ? `${r.activeDays} active day${r.activeDays === 1 ? '' : 's'} · ${(r.tasksWorked / r.activeDays).toFixed(1)} a day` : undefined) },
+      { label: 'Done', title: 'Mark done, Log call & close, Save & close', v: (r) => r.tasksDone || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'done' }) },
+      { label: 'Skipped', title: 'Skip task or Skip step', v: (r) => r.tasksSkipped || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'skipped' }) },
+      { label: 'Snoozed', title: 'Snoozed 1 day or 1 week', v: (r) => r.tasksSnoozed || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'snoozed' }) },
+      { label: 'Claimed', title: 'Claimed from a shared queue, or put back in it', v: (r) => r.tasksClaimed || 0, drill: (r) => ({ metric: 'rep_worked', user: r.user.id, key: 'claimed' }) },
     ] },
     { title: 'Lead scraping', key: 'scrape', cols: [
-      { label: 'Scraped', total: true, title: 'Lead scraping tasks finished', v: (r) => (r.scrapedFull || 0) + (r.scrapedPartly || 0) + (r.scrapedNone || 0) },
-      { label: 'Found', v: (r) => r.scrapedFull || 0 },
-      { label: 'Found some', v: (r) => r.scrapedPartly || 0 },
-      { label: 'Not found', v: (r) => r.scrapedNone || 0 },
+      { label: 'Scraped', total: true, title: 'Lead scraping tasks finished', v: (r) => (r.scrapedFull || 0) + (r.scrapedPartly || 0) + (r.scrapedNone || 0), drill: (r) => ({ metric: 'rep_scraped', user: r.user.id }) },
+      { label: 'Found', v: (r) => r.scrapedFull || 0, drill: (r) => ({ metric: 'rep_scraped', user: r.user.id, key: 'found' }) },
+      { label: 'Found some', v: (r) => r.scrapedPartly || 0, drill: (r) => ({ metric: 'rep_scraped', user: r.user.id, key: 'partly_found' }) },
+      { label: 'Not found', v: (r) => r.scrapedNone || 0, drill: (r) => ({ metric: 'rep_scraped', user: r.user.id, key: 'none' }) },
     ] },
     { title: 'Open work', hint: 'Right now', cols: [
-      { label: 'Open', total: true, title: 'Open tasks assigned to this person right now (not filtered by date)', v: (r) => r.open?.total || 0 },
-      { label: 'Overdue', title: 'Due before today, same as My Day (paused campaigns left out). Click to see them.', v: (r) => r.open?.overdue ?? r.tasksOverdue,
-        render: (r) => {
-          const n = r.open?.overdue ?? r.tasksOverdue
-          if (!n) return num(0)
-          return (
-            <button className="link-button" title={`See ${r.user.name}'s overdue tasks`}
-              style={{ color: 'var(--danger)', fontWeight: 650, textDecoration: 'underline' }}
-              onClick={() => setOverdueFor({ user: r.user, paused: false })}>{num(n)}</button>
-          )
-        } },
-      { label: 'Due today', v: (r) => r.open?.today || 0 },
-      { label: 'Upcoming', v: (r) => r.open?.upcoming || 0 },
-      { label: 'Paused', title: 'Open tasks on paused campaigns: hidden from My Day until the campaign is switched back on', v: (r) => r.open?.paused || 0,
-        render: (r) => {
-          const n = r.open?.paused || 0
-          if (!n) return num(0)
-          return r.tasksOverduePaused > 0 ? (
-            <button className="link-button" style={{ color: 'var(--text-faint)', textDecoration: 'underline' }}
-              title={`${r.tasksOverduePaused} of these are overdue. Click to see them.`}
-              onClick={() => setOverdueFor({ user: r.user, paused: true })}>{num(n)}</button>
-          ) : <span className="faint">{num(n)}</span>
-        } },
+      { label: 'Open', total: true, title: 'Open tasks assigned to this person right now (not filtered by date)', v: (r) => r.open?.total || 0, drill: (r) => ({ metric: 'rep_open', user: r.user.id }) },
+      { label: 'Overdue', title: 'Due before today, same as My Day (paused campaigns left out). Click to see them.', v: (r) => r.open?.overdue ?? r.tasksOverdue, drill: (r) => ({ metric: 'rep_open', user: r.user.id, key: 'overdue' }), color: (r) => ((r.open?.overdue ?? r.tasksOverdue) ? 'var(--danger)' : undefined) },
+      { label: 'Due today', v: (r) => r.open?.today || 0, drill: (r) => ({ metric: 'rep_open', user: r.user.id, key: 'today' }) },
+      { label: 'Upcoming', v: (r) => r.open?.upcoming || 0, drill: (r) => ({ metric: 'rep_open', user: r.user.id, key: 'upcoming' }) },
+      { label: 'Paused', title: 'Open tasks on paused campaigns: hidden from My Day until the campaign is switched back on', v: (r) => r.open?.paused || 0, drill: (r) => ({ metric: 'rep_open', user: r.user.id, key: 'paused' }) },
     ] },
     { title: 'Book', hint: 'All time', cols: [
-      { label: 'Owns', total: true, title: 'Contacts this person owns (all campaigns, any date)', v: (r) => r.contactsOwned },
-      { label: 'Reached', title: 'Of the contacts they own, how many anyone on the team has reached so far', v: (r) => r.ownedReached || 0,
+      { label: 'Owns', total: true, title: 'Contacts this person owns (all campaigns, any date)', v: (r) => r.contactsOwned, drill: (r) => ({ metric: 'rep_owned', user: r.user.id }) },
+      { label: 'Reached', title: 'Of the contacts they own, how many anyone on the team has reached so far', v: (r) => r.ownedReached || 0, drill: (r) => ({ metric: 'rep_owned', user: r.user.id, key: 'reached' }),
         show: (r) => <>{num(r.ownedReached || 0)} <span className="faint">· {share(r.ownedReached || 0, r.contactsOwned)}</span></>,
         sum: (rows, s) => <>{num(s((r) => r.ownedReached))} <span className="faint">· {share(s((r) => r.ownedReached), s((r) => r.contactsOwned))}</span></> },
-      { label: 'Not reached', title: 'Owned contacts nobody has done outreach to yet', v: (r) => Math.max(0, (r.contactsOwned || 0) - (r.ownedReached || 0)) },
+      { label: 'Not reached', title: 'Owned contacts nobody has done outreach to yet', v: (r) => Math.max(0, (r.contactsOwned || 0) - (r.ownedReached || 0)), drill: (r) => ({ metric: 'rep_owned', user: r.user.id, key: 'not_reached' }) },
     ] },
   ]
 }
 
 function RepsReport({ data }) {
-  const [overdueFor, setOverdueFor] = useState(null)
   if (!data) return null
   if (!data.rows.length) return <div className="card"><Empty icon="👥" title="No users to report on" /></div>
 
@@ -694,9 +707,13 @@ function RepsReport({ data }) {
   const totalPaused = data.rows.reduce((s, r) => s + (r.tasksOverduePaused || 0), 0)
   const sum = (f) => data.rows.reduce((t, r) => t + (Number(f(r)) || 0), 0)
   // Lead scraping only shows when someone did some in this range.
-  const groups = repGroups(setOverdueFor).filter((g) => g.key !== 'scrape' || sum((r) => (r.scrapedFull || 0) + (r.scrapedPartly || 0) + (r.scrapedNone || 0)) > 0)
+  const groups = repGroups().filter((g) => g.key !== 'scrape' || sum((r) => (r.scrapedFull || 0) + (r.scrapedPartly || 0) + (r.scrapedNone || 0)) > 0)
 
-  const cell = (g, c, r) => (c.render ? c.render(r) : c.show ? c.show(r) : num(c.v(r)))
+  const cell = (g, c, r) => {
+    const shown = c.render ? c.render(r) : c.show ? c.show(r) : num(c.v(r))
+    if (!c.drill) return shown
+    return <Num n={c.v(r)} drill={c.drill(r)} title={`${r.user.name} · ${g.title} · ${c.label}`}>{shown}</Num>
+  }
 
   return (
     <div className="col" style={{ gap: 14 }}>
@@ -789,7 +806,6 @@ function RepsReport({ data }) {
           />
         </div>
       </div>
-      {overdueFor && <OverdueList user={overdueFor.user} startPaused={overdueFor.paused} campaign={data.campaign} onClose={() => setOverdueFor(null)} />}
     </div>
   )
 }
@@ -871,76 +887,6 @@ function SkippedSteps({ data }) {
         {data.more > 0 && <div className="card-body small faint">Showing the newest 500. {num(data.more)} more in this period — narrow the dates or pick a campaign.</div>}
       </div>
     </div>
-  )
-}
-
-/* One person's overdue tasks, oldest first: who, what step, how late.
- * Each row links to the contact so it can be worked or reassigned. */
-function OverdueList({ user, campaign, startPaused = false, onClose }) {
-  const tz = useReportTz()
-  const [paused, setPaused] = useState(startPaused)
-  const [data, setData] = useState(null)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    setData(null)
-    api.overdueTasks({ user: user.id, campaign: campaign || undefined, paused: paused ? '1' : undefined, tz })
-      .then(setData).catch((err) => setError(err.message))
-  }, [user.id, campaign, paused])
-  const daysLate = (d) => Math.max(1, Math.floor((Date.now() - new Date(d).getTime()) / 86400000))
-  return (
-    <Modal title={`${user.name}: overdue tasks${paused ? ' in paused campaigns' : ''}${data ? ` (${num(data.total)})` : ''}`} onClose={onClose} width="wide"
-      footer={
-        <>
-          {paused
-            ? <button className="btn" onClick={() => setPaused(false)}>Show active campaigns</button>
-            : data?.pausedTotal > 0 && <button className="btn" onClick={() => setPaused(true)}>Show {num(data.pausedTotal)} in paused campaigns</button>}
-          <div className="spacer" />
-          <button className="btn" onClick={onClose}>Close</button>
-        </>
-      }>
-      {error ? <div className="banner banner-danger">{error}</div> : !data ? <Loading /> : data.items.length === 0 ? (
-        <Empty icon="✓" title="Nothing overdue">These may have been done since the report loaded.</Empty>
-      ) : (
-        <>
-          <p className="small faint" style={{ marginTop: 0 }}>
-            Oldest first{campaign ? ' · this campaign only' : ''} · open and due before today
-            {paused ? ' · campaign is paused, so these are hidden from My Day until it is switched back on' : ' · same as My Day'}.
-            Click a name to open the contact.
-          </p>
-          <div className="table-wrap" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
-            <table className="data">
-              <thead>
-                <tr><th style={{ width: 70 }} /><th>Contact</th><th>Task</th><th>Campaign</th><th>Was due</th><th className="right">Late</th></tr>
-              </thead>
-              <tbody>
-                {data.items.map((t) => (
-                  <tr key={t._id}>
-                    <td><Channel value={t.channel} showLabel={false} /></td>
-                    <td>
-                      {t.contact ? <Link to={`/contacts/${t.contact._id}`} onClick={onClose} className="strong">{fullName(t.contact)}</Link> : '—'}
-                      {t.contact && companyName(t.contact) && <div className="small faint">{companyName(t.contact)}</div>}
-                    </td>
-                    <td>
-                      {t.escalated && <span className="tag" style={{ marginRight: 6, background: 'var(--danger)', color: '#fff' }}>Escalated</span>}
-                      {t.stageName || t.title}
-                    </td>
-                    <td className="small">
-                      {t.campaign?.name || '—'}
-                      {t.campaign && t.campaign.active === false && <span className="faint"> (paused)</span>}
-                    </td>
-                    <td className="small nowrap">{dueLabel(t.dueAt, tz).replace(/^overdue — /, '')}</td>
-                    <td className="right nowrap" style={{ color: 'var(--danger)', fontWeight: 600 }}>{daysLate(t.dueAt)}d</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {data.total > data.items.length && (
-            <div className="small faint" style={{ marginTop: 8 }}>Showing the oldest {data.items.length} of {num(data.total)}.</div>
-          )}
-        </>
-      )}
-    </Modal>
   )
 }
 
@@ -1155,7 +1101,7 @@ function Scoreboard({ data }) {
         <div className="card-head">
           <h2 style={{ flex: 1 }}>Trend — by {data.unit}</h2>
           <span className="small faint">
-            {num(data.emails.sent)} emails sent · {num(data.emails.queued)} waiting for approval
+            <Num n={data.emails.sent} drill={{ metric: 'sb_emails', key: 'sent' }} title="Emails sent" /> emails sent · <Num n={data.emails.queued} drill={{ metric: 'sb_emails', key: 'queued' }} title="Emails waiting for approval" /> waiting for approval
           </span>
         </div>
         <div className="card-body">
@@ -1206,10 +1152,10 @@ function Scoreboard({ data }) {
                         {!c.active && <span className="tag" style={{ marginLeft: 6 }}>inactive</span>}
                       </td>
                       <td className="right faint">{c.stageCount}</td>
-                      <td className="right strong">{num(c.enrolled)}</td>
-                      <td className="right">{num(c.running)}</td>
-                      <td className="right">{num(finished)}</td>
-                      <td className="right">{num(c.exited)}</td>
+                      <td className="right strong"><Num n={c.enrolled} drill={{ metric: 'sb_campaign', campaignId: c.id }} title={`${c.name} · Enrolled`} /></td>
+                      <td className="right"><Num n={c.running} drill={{ metric: 'sb_campaign', campaignId: c.id, key: 'running' }} title={`${c.name} · Running`} /></td>
+                      <td className="right"><Num n={finished} drill={{ metric: 'sb_campaign', campaignId: c.id, key: 'completed' }} title={`${c.name} · Finished`} /></td>
+                      <td className="right"><Num n={c.exited} drill={{ metric: 'sb_campaign', campaignId: c.id, key: 'exited' }} title={`${c.name} · Exited early`} /></td>
                       <td className="right">{rate == null ? '—' : `${rate}%`}</td>
                       <td className="right">
                         <Link className="btn btn-sm" to={`/reports?tab=funnel&campaign=${c.id}`}>Funnel</Link>
@@ -1261,18 +1207,18 @@ function PipelineReport({ data }) {
       <div className="grid grid-4">
         <div className="stat">
           <div className="stat-label">Open pipeline</div>
-          <div className="stat-value">{money(data.totals.openTcvUsd, cur, { compact: true })}</div>
-          <div className="stat-sub">{num(data.totals.openCount)} deals</div>
+          <div className="stat-value"><Num n={data.totals.openCount} drill={{ metric: 'pl_open' }} title="Open pipeline">{money(data.totals.openTcvUsd, cur, { compact: true })}</Num></div>
+          <div className="stat-sub"><Num n={data.totals.openCount} drill={{ metric: 'pl_open' }} title="Open pipeline" /> deals</div>
         </div>
         <div className="stat">
           <div className="stat-label">Weighted</div>
-          <div className="stat-value">{money(data.totals.weightedUsd, cur, { compact: true })}</div>
+          <div className="stat-value"><Num n={data.totals.openCount} drill={{ metric: 'pl_open', key: 'weighted' }} title="Weighted pipeline (Omitted left out)">{money(data.totals.weightedUsd, cur, { compact: true })}</Num></div>
           <div className="stat-sub">value × stage probability</div>
         </div>
         <div className="stat">
           <div className="stat-label">Win rate</div>
           <div className="stat-value">{pct(data.closed.winRate)}</div>
-          <div className="stat-sub">{num(data.closed.wonCount)} won / {num(data.closed.lostCount)} lost in range</div>
+          <div className="stat-sub"><Num n={data.closed.wonCount} drill={{ metric: 'pl_closed', key: 'won' }} title="Deals won in range" /> won / <Num n={data.closed.lostCount} drill={{ metric: 'pl_closed', key: 'lost' }} title="Deals lost in range" /> lost in range</div>
         </div>
         <div className="stat">
           <div className="stat-label">Median sales cycle</div>
@@ -1316,8 +1262,8 @@ function PipelineReport({ data }) {
                     <span className="strong">{s.name}</span>
                     <span className="small faint"> · {s.probability}%</span>
                   </td>
-                  <td className="right">{num(s.count)}</td>
-                  <td className="right strong">{money(s.tcvUsd, cur, { compact: true })}</td>
+                  <td className="right"><Num n={s.count} drill={{ metric: 'pl_stage', key: s.key }} title={`Open deals · ${s.name}`} /></td>
+                  <td className="right strong"><Num n={s.count} drill={{ metric: 'pl_stage', key: s.key }} title={`Open deals · ${s.name}`}>{money(s.tcvUsd, cur, { compact: true })}</Num></td>
                   <td className="right">{money(s.weightedUsd, cur, { compact: true })}</td>
                   <td className="right small">{money(s.avgDealUsd, cur, { compact: true })}</td>
                   <td className="right small" style={{ color: s.medianAgeDays > 30 ? 'var(--warn)' : undefined }}>
@@ -1341,8 +1287,8 @@ function PipelineReport({ data }) {
                 {data.conversion.map((c) => (
                   <tr key={c.key}>
                     <td className="strong">{c.name}</td>
-                    <td className="right">{num(c.reached)}</td>
-                    <td className="right">{num(c.won)}</td>
+                    <td className="right"><Num n={c.reached} drill={{ metric: 'pl_reached', key: c.key }} title={`Deals that reached ${c.name}`} /></td>
+                    <td className="right"><Num n={c.won} drill={{ metric: 'pl_reached', key: c.key, won: '1' }} title={`Reached ${c.name} and later won`} /></td>
                     <td className="right strong">{pct(c.winRate)}</td>
                   </tr>
                 ))}
@@ -1366,7 +1312,7 @@ function PipelineReport({ data }) {
               <Donut slices={data.closed.lossReasons.map((r, i) => ({
                 label: r.reason, value: r.n,
                 color: ['#dc2626', '#f59e0b', '#8b5cf6', '#0ea5e9', '#64748b', '#0d9488', '#be185d'][i % 7],
-              }))} />
+              }))} renderValue={(sl) => <Num n={sl.value} drill={{ metric: 'pl_lost_reason', key: sl.label }} title={`Lost · ${sl.label}`} />} />
             )}
             <div className="hint" style={{ marginTop: 12 }}>
               Losing to price repeatedly is a pricing problem; losing to timing repeatedly is a targeting problem.
@@ -1399,12 +1345,12 @@ function ForecastReport({ data }) {
           <div>
             {data.undated > 0 && (
               <>
-                <strong>{data.undated} open deal{data.undated === 1 ? ' has' : 's have'} no expected close date</strong>
+                <strong><Num n={data.undated} drill={{ metric: 'fc', key: 'undated', months: data.months }} title="Open deals with no close date" /> open deal{data.undated === 1 ? ' has' : 's have'} no expected close date</strong>
                 {' '}and are missing from every number below.{' '}
               </>
             )}
             {data.overdue > 0 && (
-              <>{data.overdue} more {data.overdue === 1 ? 'is' : 'are'} past their close date and still open.</>
+              <><Num n={data.overdue} drill={{ metric: 'fc', key: 'overdue', months: data.months }} title="Open deals past their close date" /> more {data.overdue === 1 ? 'is' : 'are'} past their close date and still open.</>
             )}{' '}
             <Link to="/deals?view=table">Fix them in the table view →</Link>
           </div>
@@ -1414,22 +1360,22 @@ function ForecastReport({ data }) {
       <div className="grid grid-4">
         <div className="stat">
           <div className="stat-label">Commit</div>
-          <div className="stat-value" style={{ color: 'var(--ok)' }}>{money(totals.commit, cur, { compact: true })}</div>
+          <div className="stat-value" style={{ color: 'var(--ok)' }}><Num n={totals.commit} drill={{ metric: 'fc', key: 'commit', months: data.months }} title="Forecast · Commit">{money(totals.commit, cur, { compact: true })}</Num></div>
           <div className="stat-sub">reps say this lands</div>
         </div>
         <div className="stat">
           <div className="stat-label">Best case</div>
-          <div className="stat-value">{money(totals.commit + totals.bestCase, cur, { compact: true })}</div>
+          <div className="stat-value"><Num n={totals.commit + totals.bestCase} drill={{ metric: 'fc', key: 'commit_best', months: data.months }} title="Forecast · Best case (commit + upside)">{money(totals.commit + totals.bestCase, cur, { compact: true })}</Num></div>
           <div className="stat-sub">commit + upside</div>
         </div>
         <div className="stat">
           <div className="stat-label">Weighted</div>
-          <div className="stat-value">{money(totals.weighted, cur, { compact: true })}</div>
+          <div className="stat-value"><Num n={totals.weighted} drill={{ metric: 'fc', key: 'weighted', months: data.months }} title="Forecast · Weighted (Omitted left out)">{money(totals.weighted, cur, { compact: true })}</Num></div>
           <div className="stat-sub">the statistical view</div>
         </div>
         <div className="stat">
           <div className="stat-label">Already won</div>
-          <div className="stat-value">{money(totals.won, cur, { compact: true })}</div>
+          <div className="stat-value"><Num n={totals.won} drill={{ metric: 'fc', key: 'won', months: data.months }} title="Forecast · Already won">{money(totals.won, cur, { compact: true })}</Num></div>
           <div className="stat-sub">closed inside the window</div>
         </div>
       </div>
@@ -1437,7 +1383,7 @@ function ForecastReport({ data }) {
       <div className="card">
         <div className="card-head">
           <h2 style={{ flex: 1 }}>Next {data.months} months</h2>
-          <span className="small faint">{num(totals.count)} open deals dated in this window</span>
+          <span className="small faint"><Num n={totals.count} drill={{ metric: 'fc', months: data.months }} title="Open deals dated in this window" /> open deals dated in this window</span>
         </div>
         <div className="card-body">
           <LineChart
@@ -1460,22 +1406,21 @@ function ForecastReport({ data }) {
               </tr>
             </thead>
             <tbody>
-              {data.buckets.map((b) => (
-                <tr key={b.month}>
-                  <td className="strong">{monthLabel(b.month)}</td>
-                  <td className="right">{num(b.count)}</td>
-                  <td className="right strong" style={{ color: b.commitUsd ? 'var(--ok)' : undefined }}>
-                    {money(b.commitUsd, cur, { compact: true })}
-                  </td>
-                  <td className="right">{money(b.bestCaseUsd, cur, { compact: true })}</td>
-                  <td className="right small faint">{money(b.pipelineUsd, cur, { compact: true })}</td>
-                  <td className="right">{money(b.weightedUsd, cur, { compact: true })}</td>
-                  <td className="right small">{money(b.tcvUsd, cur, { compact: true })}</td>
-                  <td className="right small" style={{ color: b.wonUsd ? 'var(--warn)' : undefined }}>
-                    {money(b.wonUsd, cur, { compact: true })}
-                  </td>
-                </tr>
-              ))}
+              {data.buckets.map((b, i) => {
+                const M = (key, val, label) => <Num n={val} drill={{ metric: 'fc', key, month: i, months: data.months }} title={`${monthLabel(b.month)} · ${label}`}>{money(val, cur, { compact: true })}</Num>
+                return (
+                  <tr key={b.month}>
+                    <td className="strong">{monthLabel(b.month)}</td>
+                    <td className="right"><Num n={b.count} drill={{ metric: 'fc', month: i, months: data.months }} title={`${monthLabel(b.month)} · Open deals`} /></td>
+                    <td className="right strong" style={{ color: b.commitUsd ? 'var(--ok)' : undefined }}>{M('commit', b.commitUsd, 'Commit')}</td>
+                    <td className="right">{M('best_case', b.bestCaseUsd, 'Best case')}</td>
+                    <td className="right small faint">{M('pipeline', b.pipelineUsd, 'Pipeline')}</td>
+                    <td className="right">{M('weighted', b.weightedUsd, 'Weighted (Omitted left out)')}</td>
+                    <td className="right small">{M('', b.tcvUsd, 'All open')}</td>
+                    <td className="right small" style={{ color: b.wonUsd ? 'var(--warn)' : undefined }}>{M('won', b.wonUsd, 'Won')}</td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>

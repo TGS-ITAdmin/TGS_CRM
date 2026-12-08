@@ -149,6 +149,30 @@ router.get('/counts', async (req, res) => {
   })
 })
 
+/* ---- The list behind a My Day card ----
+ * Same filters as the card's number (see /counts): overdue, due today,
+ * awaiting approval, done today. Rows are the tasks / emails, each linking to
+ * its contact. Read-only. */
+router.get('/counts/list', async (req, res) => {
+  const key = String(req.query.key || '')
+  const tz = req.user.timezone || 'UTC'
+  const dayStart = startOfDay(tz)
+  const dayEnd = endOfDay(tz)
+  const scope = assignedScope(req)
+  const live = await notPaused()
+  let items
+  if (key === 'overdue' || key === 'today') {
+    const q = { ...scope, ...live, status: 'pending', dueAt: key === 'overdue' ? { $lt: dayStart } : { $gte: dayStart, $lt: dayEnd } }
+    items = (await Task.find(q).select('_id').lean()).map((t) => ({ kind: 'task', id: t._id }))
+  } else if (key === 'awaiting') {
+    items = (await OutboxMessage.find({ ...scope, ...live, status: 'queued' }).select('_id').lean()).map((m) => ({ kind: 'email', id: m._id }))
+  } else if (key === 'done') {
+    items = (await Task.find({ ...scope, status: 'done', completedAt: { $gte: dayStart } }).select('_id').lean()).map((t) => ({ kind: 'task', id: t._id }))
+  } else return res.status(400).json({ error: 'Unknown card' })
+  const out = await require('./reports').workList(items)
+  res.json({ ...out, columns: require('./reports').COLS.work, truncated: out.total > out.rows.length })
+})
+
 /* ---- Waiting on a reply ----
  * Email and LinkedIn steps that went out before today, where the contact is
  * still on that stage and no reply has been logged since. Reps log the
