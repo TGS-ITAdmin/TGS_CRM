@@ -2017,6 +2017,21 @@ router.get('/drill', async (req, res) => {
       for (const a of await Activity.find({ type: 'task_snoozed', 'meta.task': { $in: ids.map(oid) }, user: oid(user), createdAt: { $gte: from, $lte: to } }).select('meta body createdAt').sort({ createdAt: 1 }).lean()) {
         snz.set(idStr(a.meta.task), a)
       }
+      // Snoozes from before lengths were saved: the open task's due date is the
+      // snoozed-until date, and its gap from the snooze is the length. Only used
+      // when that gap is a whole number of days (i.e. nothing moved it since).
+      const missing = ids.filter((id) => !snz.has(id))
+      if (missing.length) {
+        for (const t of await Task.find({ _id: { $in: missing.map(oid) }, status: 'pending' }).select('dueAt').lean()) {
+          const at = when.get(String(t._id))
+          if (!at || !t.dueAt) continue
+          const gap = (new Date(t.dueAt) - new Date(at)) / 86400000
+          const days = Math.round(gap)
+          if (days >= 1 && days <= 365 && Math.abs(gap - days) * 86400000 < 5 * 60000) {
+            snz.set(String(t._id), { createdAt: at, body: '', meta: { snoozeDays: days, until: t.dueAt } })
+          }
+        }
+      }
       const want = Number(req.query.snoozeDays) || null
       const kept = want ? ids.filter((id) => snz.get(id)?.meta?.snoozeDays === want) : ids
       out = await workList(kept.map((id) => ({ kind: 'task', id })), { when, rowExtra: (id) => {
