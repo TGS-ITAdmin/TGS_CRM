@@ -15,6 +15,7 @@ const { advanceStatus } = require('../lib/lifecycle')
 const { ensureDealForMeeting } = require('../lib/deals')
 const { startOfDay, endOfDay } = require('../lib/time')
 const { EMAIL_STEP, emailStepTyper, emailStepFor } = require('../lib/emailsteps')
+const { snoozeTitle, markSnoozed } = require('../lib/snooze')
 
 const router = express.Router()
 router.use(requireAuth)
@@ -869,11 +870,24 @@ router.post('/tasks/:id/skip-step', async (req, res) => {
 
 router.post('/tasks/:id/snooze', async (req, res) => {
   const days = Math.max(1, Math.min(365, Number(req.body?.days) || 1))
+  const reason = String(req.body?.reason || '').trim().slice(0, 2000)
   const task = await Task.findOne({ _id: req.params.id, ...assignedScope(req) })
   if (!task) return res.status(404).json({ error: 'Task not found' })
-  task.dueAt = new Date(Date.now() + days * 86400000)
-  await task.save()
-  res.json({ ok: true, dueAt: task.dueAt })
+  const until = new Date(Date.now() + days * 86400000)
+  await markSnoozed({ _id: task._id }, { days, until, userId: req.user._id, reason })
+  // On the contact's timeline: how long, until when, and the rep's reason.
+  await logActivity({
+    contact: task.contact,
+    type: 'task_snoozed',
+    channel: task.channel === 'internal' ? '' : task.channel,
+    campaign: task.campaign || null,
+    stageIndex: task.stageIndex,
+    user: req.user._id,
+    title: `${snoozeTitle(days, until, req.get('x-timezone') || undefined)} — ${task.title}`,
+    body: reason,
+    meta: { snoozeDays: days, until, task: task._id },
+  })
+  res.json({ ok: true, dueAt: until })
 })
 
 /* Ad-hoc reminder unattached to any campaign. */

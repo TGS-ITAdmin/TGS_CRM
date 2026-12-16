@@ -59,6 +59,8 @@ export default function ContactDetail() {
       : null
   )
   const [campaigns, setCampaigns] = useState([])
+  const [moveFor, setMoveFor] = useState(null) // enrollment being moved to another stage
+  const [tlSearch, setTlSearch] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -81,6 +83,14 @@ export default function ContactDetail() {
   if (!data) return null
   const { contact, activities, enrollments, pendingTasks, queuedMessages, customFields } = data
   const active = enrollments.filter((e) => e.status === 'active')
+  // Timeline search: every word must appear in the entry (title, note, who, campaign).
+  const tlWords = tlSearch.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const shownActivities = tlWords.length
+    ? activities.filter((a) => {
+        const hay = [a.title, a.body, a.user?.name, a.campaign?.name].filter(Boolean).join(' ').toLowerCase()
+        return tlWords.every((w) => hay.includes(w))
+      })
+    : activities
 
   // Running campaigns (active or paused) — a reply is logged against one of them.
   const runningFlows = enrollments.filter((e) => ['active', 'paused'].includes(e.status))
@@ -346,6 +356,13 @@ export default function ContactDetail() {
                               onClick={() => act(() => api.snoozeEnrollment(e._id, 7), 'Snoozed a week')}>
                               Snooze
                             </button>
+                            {e.campaign?.stages?.length > 1 && (
+                              <button className="btn btn-sm"
+                                title="Jump to any stage of this campaign, skipping the ones in between (or going back)"
+                                onClick={() => setMoveFor(e)}>
+                                Move to stage
+                              </button>
+                            )}
                             <button className="btn btn-sm"
                               title="Skip this step for this contact: its open task or email is closed and they move to the next step now"
                               onClick={() => act(() => api.skipEnrollmentStep(e._id, 'Skipped from the contact page'),
@@ -443,24 +460,30 @@ export default function ContactDetail() {
             <div className="card">
               <div className="card-head">
                 <h2 style={{ flex: 1 }}>Timeline</h2>
-                <span className="small faint">{activities.length} entries</span>
+                <input className="input" style={{ maxWidth: 240, height: 32 }} type="search" aria-label="Search the timeline"
+                  placeholder="Search notes and timeline…" value={tlSearch} onChange={(e) => setTlSearch(e.target.value)} />
+                <span className="small faint" style={{ marginLeft: 8 }}>
+                  {tlSearch.trim() ? `${shownActivities.length} of ${activities.length}` : activities.length} entries
+                </span>
               </div>
               <div className="card-body">
                 {activities.length === 0 ? (
                   <Empty icon="🕓" title="Nothing yet">Activity appears here as you work this contact.</Empty>
+                ) : shownActivities.length === 0 ? (
+                  <div className="small faint">Nothing on the timeline matches “{tlSearch.trim()}”.</div>
                 ) : (
                   <div className="timeline">
-                    {activities.map((a) => (
+                    {shownActivities.map((a) => (
                       <div className="tl-item" key={a._id}>
                         <span className={`tl-dot ${DOT_CLASS[a.type] || a.channel || ''}`} />
-                        <div className="tl-title">{a.title}</div>
+                        <div className="tl-title"><Mark text={a.title} q={tlSearch} /></div>
                         <div className="tl-meta">
                           {dateTime(a.createdAt)}
                           {a.user?.name && <> · {a.user.name}</>}
                           {a.campaign?.name && <> · {a.campaign.name}</>}
                           {!a.user && a.type === 'stage_advanced' && <> · automatic</>}
                         </div>
-                        {a.body && <div className="tl-body">{a.body}</div>}
+                        {a.body && <div className="tl-body"><Mark text={a.body} q={tlSearch} /></div>}
                       </div>
                     ))}
                   </div>
@@ -653,6 +676,13 @@ export default function ContactDetail() {
         </Modal>
       )}
 
+      {moveFor && (
+        <MoveStageDialog enrollment={moveFor} onClose={() => setMoveFor(null)}
+          onMove={(stageIndex, reason) => act(async () => {
+            await api.setEnrollmentStage(moveFor._id, stageIndex, reason)
+            setMoveFor(null)
+          }, `Moved to stage ${stageIndex + 1}`)} />
+      )}
       {(dialog === 'enroll' || dialog === 'move') && (
         <EnrollDialog
           mode={dialog} campaigns={campaigns} contactId={contact._id}
@@ -777,6 +807,64 @@ function EnrollDialog({ mode, campaigns, contactId, onClose, onDone }) {
           <CampaignChoiceHint campaign={chosen} />
         </>
       )}
+    </Modal>
+  )
+}
+
+/* Highlight the searched words inside a timeline entry. */
+function Mark({ text, q }) {
+  const words = String(q || '').trim().split(/\s+/).filter(Boolean)
+  if (!words.length || !text) return text || null
+  const rx = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi')
+  return String(text).split(rx).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part))
+}
+
+/* Jump this contact to any stage of the campaign — same as dragging the card
+ * on the Outreach board. The open task/email of the current stage closes, the
+ * chosen stage's work is created, and the move (with reason) is on the timeline. */
+function MoveStageDialog({ enrollment, onClose, onMove }) {
+  const stages = enrollment.campaign?.stages || []
+  const current = enrollment.currentStageIndex
+  const [to, setTo] = useState(current + 1 < stages.length ? current + 1 : 0)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const skipped = to > current + 1 ? to - current - 1 : 0
+  return (
+    <Modal title={`Move to stage — ${enrollment.campaign?.name || 'campaign'}`} onClose={onClose}
+      footer={(
+        <>
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={busy || to === current}
+            onClick={async () => { setBusy(true); await onMove(to, reason.trim()); setBusy(false) }}>
+            {busy ? 'Moving…' : `Move to stage ${to + 1}`}
+          </button>
+        </>
+      )}>
+      <div className="small faint" style={{ marginBottom: 10 }}>
+        Now on stage {current + 1} of {stages.length} — {stages[current]?.name || '(removed stage)'}
+      </div>
+      <div className="field">
+        <label className="label">Move to</label>
+        <select className="select" value={to} aria-label="Move to stage" onChange={(e) => setTo(Number(e.target.value))}>
+          {stages.map((st, i) => (
+            <option key={i} value={i} disabled={i === current}>
+              Stage {i + 1} — {st.name} ({st.channel}){i === current ? ' · current' : ''}
+            </option>
+          ))}
+        </select>
+        <div className="hint">
+          {to === current ? 'Pick a different stage.'
+            : to < current ? `Goes back ${current - to} stage${current - to === 1 ? '' : 's'}.`
+              : skipped ? `Skips ${skipped} stage${skipped === 1 ? '' : 's'} (${stages.slice(current + 1, to).map((x) => x.name).join(', ')}).`
+                : 'Moves to the next stage now.'}
+          {' '}The open task or email of the current stage is closed, and stage {to + 1}’s work is created.
+        </div>
+      </div>
+      <div className="field">
+        <label className="label">Reason (optional, saved to the timeline)</label>
+        <textarea className="textarea" style={{ minHeight: 62 }} value={reason} onChange={(e) => setReason(e.target.value)}
+          placeholder="e.g. Connection request has been pending for almost a month" />
+      </div>
     </Modal>
   )
 }

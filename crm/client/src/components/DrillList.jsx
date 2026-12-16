@@ -2,6 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import { Loading, Modal } from './ui.jsx'
+import { useAuth } from '../contexts/AuthContext.jsx'
+import { useToast } from './Toast.jsx'
 import { dateTime, money, num, shortDate } from './format.js'
 
 /* Clickable numbers. A report (or My Day) wraps its page in <DrillProvider>
@@ -65,15 +67,42 @@ function csvOf(columns, rows, tz, currency, detailType) {
   return [columns.map((c) => esc(c.label || c.key)).join(','), ...rows.map((r) => columns.map((c) => esc(plain(c, r))).join(','))].join('\n')
 }
 
-export function DrillList({ title, sub, params, timeZone, fetcher, onClose }) {
+const SNOOZE_LENGTHS = [[1, '1 day'], [2, '2 days'], [3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '1 month']]
+
+export function DrillList({ title, sub, params: baseParams, timeZone, fetcher, onClose }) {
   const [state, setState] = useState({ loading: true })
+  const [snoozeDays, setSnoozeDays] = useState('')
+  const [picked, setPicked] = useState(new Set()) // contact ids ticked for Reassign
+  const [newOwner, setNewOwner] = useState('')
+  const [reload, setReload] = useState(0)
+  const { users = [] } = useAuth() || {}
+  const toast = useToast()
+  const params = snoozeDays ? { ...baseParams, snoozeDays } : baseParams
   useEffect(() => {
     let live = true
+    setState((s) => ({ ...s, loading: true }))
     ;(fetcher || api.reportDrill)(params)
       .then((d) => live && setState({ loading: false, ...d }))
       .catch((e) => live && setState({ loading: false, error: e.message }))
     return () => { live = false }
-  }, [JSON.stringify(params)]) // eslint-disable-line
+  }, [JSON.stringify(params), reload]) // eslint-disable-line
+  useEffect(() => { setPicked(new Set()) }, [JSON.stringify(params), reload]) // eslint-disable-line
+
+  const canPick = !!state.reassign
+  const pickable = canPick ? [...new Set((state.rows || []).slice(0, SHOW).map((r) => r.contactId).filter(Boolean))] : []
+  const togglePick = (id) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
+  async function reassign() {
+    if (!newOwner || !picked.size) return
+    try {
+      const res = await api.bulkContacts({ ids: [...picked], action: 'owner', value: newOwner })
+      const who = users.find((u) => String(u.id) === String(newOwner))?.name || 'the new owner'
+      toast.success(`${res.affected ?? picked.size} contact${picked.size === 1 ? '' : 's'} reassigned to ${who} (with their open tasks)`)
+      setNewOwner('')
+      setReload((x) => x + 1)
+    } catch (e) {
+      toast.error(e.message)
+    }
+  }
 
   const download = () => {
     const blob = new Blob([csvOf(state.columns, state.rows, timeZone, state.currency, state.detailType)], { type: 'text/csv;charset=utf-8' })
@@ -94,6 +123,32 @@ export function DrillList({ title, sub, params, timeZone, fetcher, onClose }) {
         <div className="banner banner-warn"><span>⚠</span><div>{state.error}</div></div>
       ) : (
         <>
+          {(state.snoozeFilter || canPick) && (
+            <div className="row wrap" style={{ alignItems: 'center', marginBottom: 8, gap: 8 }}>
+              {state.snoozeFilter && (
+                <select className="select" style={{ width: 'auto' }} aria-label="Snoozed for" value={snoozeDays}
+                  onChange={(e) => setSnoozeDays(e.target.value)}>
+                  <option value="">Snoozed for: any length</option>
+                  {SNOOZE_LENGTHS.map(([d, l]) => <option key={d} value={d}>Snoozed for {l}</option>)}
+                </select>
+              )}
+              {canPick && pickable.length > 0 && (
+                <>
+                  <div className="spacer" />
+                  <span className="small">{picked.size} selected</span>
+                  <select className="select" style={{ width: 'auto' }} aria-label="Reassign to" value={newOwner}
+                    onChange={(e) => setNewOwner(e.target.value)}>
+                    <option value="">Reassign to…</option>
+                    {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                  <button type="button" className="btn btn-sm btn-primary" disabled={!picked.size || !newOwner} onClick={reassign}
+                    title="The new person becomes the contact owner, and their open tasks move too">
+                    Reassign
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           <div className="row" style={{ alignItems: 'center', marginBottom: 8, gap: 8 }}>
             <span className="small faint">
               {num(state.total)} {state.total === 1 ? one : many}
@@ -107,11 +162,26 @@ export function DrillList({ title, sub, params, timeZone, fetcher, onClose }) {
             <div className="table-wrap" style={{ maxHeight: '62vh', overflow: 'auto' }}>
               <table className="data drill-table">
                 <thead>
-                  <tr>{state.columns.map((c) => <th key={c.key} className={c.type === 'money' ? 'right' : ''}>{c.label}</th>)}</tr>
+                  <tr>
+                    {canPick && (
+                      <th className="checkcol">
+                        <input type="checkbox" className="checkbox" aria-label="Select all"
+                          checked={pickable.length > 0 && pickable.every((id) => picked.has(id))}
+                          onChange={(e) => setPicked(e.target.checked ? new Set(pickable) : new Set())} />
+                      </th>
+                    )}
+                    {state.columns.map((c) => <th key={c.key} className={c.type === 'money' ? 'right' : ''}>{c.label}</th>)}
+                  </tr>
                 </thead>
                 <tbody>
                   {state.rows.slice(0, SHOW).map((r, i) => (
                     <tr key={i}>
+                      {canPick && (
+                        <td className="checkcol">
+                          {r.contactId && <input type="checkbox" className="checkbox" aria-label={`Select ${r.contact}`}
+                            checked={picked.has(r.contactId)} onChange={() => togglePick(r.contactId)} />}
+                        </td>
+                      )}
                       {state.columns.map((c) => {
                         const text = cell(c, r, timeZone, state.currency, state.detailType)
                         const href = c.link ? r[c.link] : null

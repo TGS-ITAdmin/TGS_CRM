@@ -218,10 +218,10 @@ export const api = {
   enrollContacts: (id, contactIds) => request('POST', `/api/campaigns/${id}/enroll`, { contactIds }),
   moveContacts: (body) => request('POST', '/api/campaigns/move', body),
   advanceEnrollment: (id) => request('POST', `/api/campaigns/enrollments/${id}/advance`),
-  setEnrollmentStage: (id, stageIndex) =>
-    request('POST', `/api/campaigns/enrollments/${id}/stage`, { stageIndex }),
+  setEnrollmentStage: (id, stageIndex, reason) =>
+    request('POST', `/api/campaigns/enrollments/${id}/stage`, { stageIndex, reason }),
   exitEnrollment: (id, reason) => request('POST', `/api/campaigns/enrollments/${id}/exit`, { reason }),
-  snoozeEnrollment: (id, days) => request('POST', `/api/campaigns/enrollments/${id}/snooze`, { days }),
+  snoozeEnrollment: (id, days, reason) => request('POST', `/api/campaigns/enrollments/${id}/snooze`, { days, reason }),
   regenerateStage: (id) => request('POST', `/api/campaigns/enrollments/${id}/regenerate`),
   skipEnrollmentStep: (id, reason) => request('POST', `/api/campaigns/enrollments/${id}/skip-step`, { reason }),
 
@@ -237,7 +237,7 @@ export const api = {
   releaseTask: (id) => request('POST', `/api/work/tasks/${id}/release`),
   claimEmail: (id) => request('POST', `/api/work/outbox/${id}/claim`),
   releaseEmail: (id) => request('POST', `/api/work/outbox/${id}/release`),
-  snoozeTask: (id, days) => request('POST', `/api/work/tasks/${id}/snooze`, { days }),
+  snoozeTask: (id, days, reason) => request('POST', `/api/work/tasks/${id}/snooze`, { days, reason }),
   createTask: (body) => request('POST', '/api/work/tasks', body),
   listOutbox: (params) => request('GET', `/api/work/outbox${qs(params)}`),
   updateOutbox: (id, body) => request('PUT', `/api/work/outbox/${id}`, body),

@@ -463,7 +463,7 @@ async function skipStep({ enrollment, actorId, reason = '' }) {
 /* Jump an enrollment to a specific stage — forwards or backwards. Used by the
  * board's drag-and-drop. Pending work for the stage being left is cancelled so
  * a rep is never holding a task for a stage the contact is no longer on. */
-async function setStage({ enrollment, stageIndex, actorId }) {
+async function setStage({ enrollment, stageIndex, actorId, reason = '' }) {
   const campaign = await Campaign.findById(enrollment.campaign)
   const contact = await Contact.findById(enrollment.contact).populate('company')
   if (!campaign || !contact) throw Object.assign(new Error('Contact or campaign missing'), { status: 404 })
@@ -474,6 +474,7 @@ async function setStage({ enrollment, stageIndex, actorId }) {
   }
   if (index === enrollment.currentStageIndex) return { changed: false }
 
+  const fromIndex = enrollment.currentStageIndex
   const from = campaign.stages[enrollment.currentStageIndex]
   const stage = campaign.stages[index]
   const now = new Date()
@@ -506,8 +507,9 @@ async function setStage({ enrollment, stageIndex, actorId }) {
     stageIndex: index,
     channel: stage.channel,
     user: actorId,
-    title: `Moved from ${from ? from.name : 'a removed stage'} to ${stage.name}`,
-    meta: { manual: true, work: work && work.kind },
+    title: `Moved from ${from ? `stage ${fromIndex + 1} (${from.name})` : 'a removed stage'} to stage ${index + 1} (${stage.name})`,
+    body: reason || '',
+    meta: { manual: true, work: work && work.kind, fromIndex: fromIndex, toIndex: index },
   })
 
   return { changed: true, stageIndex: index, work }

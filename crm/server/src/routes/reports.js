@@ -508,6 +508,7 @@ function repResult(g) {
  * message (the campaign step's "connection invite" setting). Tasks that were
  * not a campaign step (or whose step no longer exists) are "other". */
 const { EMAIL_STEP, emailStepTyper } = require('../lib/emailsteps')
+const { snoozeLabel } = require('../lib/snooze')
 const LI_SENT = [
   { key: 'invite', label: 'Invites sent', order: 0 },
   { key: 'message', label: 'Messages sent', order: 1 },
@@ -1816,7 +1817,7 @@ async function nameMaps({ contactIds = [], userIds = [], campaignIds = [] }) {
 }
 const contactCells = (m, id) => {
   const c = m.contact.get(idStr(id))
-  return { contact: c?.name || (id ? 'Deleted contact' : '—'), company: c?.company || '', contactLink: c ? `/contacts/${idStr(id)}` : null }
+  return { contact: c?.name || (id ? 'Deleted contact' : '—'), company: c?.company || '', contactLink: c ? `/contacts/${idStr(id)}` : null, contactId: c ? idStr(id) : null }
 }
 const campaignCells = (m, id) => {
   const c = m.campaign.get(idStr(id))
@@ -1882,9 +1883,10 @@ async function workList(items, extra = {}) {
     const isTask = w._k === 'task'
     return {
       ...contactCells(m, w.contact),
+      ...(extra.rowExtra ? extra.rowExtra(String(w._id)) : {}),
       item: isTask ? (w.title || 'Task') : `Email: ${w.subject || '(no subject)'}`,
       channel: isTask ? (CH_NAME[w.channel] || w.channel || '') : 'Email',
-      due: w.dueAt || null,
+      due: (extra.when && when) || w.dueAt || null,
       status: isTask ? (TASK_STATUS[w.status] || w.status) : (EMAIL_STATUS[w.status] || w.status),
       assigned: m.user.get(idStr(w.assignedTo)) || roleLabel(w.assignRole),
       doneBy: isTask ? (m.user.get(idStr(w.completedBy)) || '') : (m.user.get(idStr(w.sentBy)) || ''),
@@ -2005,9 +2007,29 @@ router.get('/drill', async (req, res) => {
       const r = (await tasksWorked(req, from, to, true)).sets?.get(user)
       const ids = r ? [...r[col]] : []
       const when = new Map(ids.map((id) => [id, r.last.get(`${col}|${id}`)]))
-      out = await workList(ids.map((id) => ({ kind: r.kinds.get(id) === 'enrollment' ? 'enrollment' : 'task', id })), { when })
-      out.columns = COLS.work.map((c) => (c.key === 'due' ? { key: 'due', label: 'Last action', type: 'datetime' } : c))
-      out.total = ids.length; break
+      if (col !== 'snoozed') {
+        out = await workList(ids.map((id) => ({ kind: r.kinds.get(id) === 'enrollment' ? 'enrollment' : 'task', id })), { when })
+        out.columns = COLS.work.map((c) => (c.key === 'due' ? { key: 'due', label: 'Last action', type: 'datetime' } : c))
+        out.total = ids.length; break
+      }
+      // Snoozed: how long, until when and why — from the rep's snooze in this range.
+      const snz = new Map()
+      for (const a of await Activity.find({ type: 'task_snoozed', 'meta.task': { $in: ids.map(oid) }, user: oid(user), createdAt: { $gte: from, $lte: to } }).select('meta body createdAt').sort({ createdAt: 1 }).lean()) {
+        snz.set(idStr(a.meta.task), a)
+      }
+      const want = Number(req.query.snoozeDays) || null
+      const kept = want ? ids.filter((id) => snz.get(id)?.meta?.snoozeDays === want) : ids
+      out = await workList(kept.map((id) => ({ kind: 'task', id })), { when, rowExtra: (id) => {
+        const a = snz.get(id)
+        return { snoozedOn: a?.createdAt || when.get(id) || null, snoozedFor: a ? snoozeLabel(a.meta.snoozeDays) : 'Not recorded', snoozedUntil: a?.meta?.until || null, snoozeReason: a?.body || '' }
+      } })
+      out.columns = [
+        ...COLS.work.filter((c) => !['doneBy'].includes(c.key)).map((c) => (c.key === 'due' ? { key: 'snoozedOn', label: 'Snoozed on', type: 'datetime' } : c)),
+        { key: 'snoozedFor', label: 'Snoozed for' }, { key: 'snoozedUntil', label: 'Snoozed until', type: 'date' }, { key: 'snoozeReason', label: 'Reason' },
+      ]
+      out.snoozeFilter = true
+      out.reassign = req.can('contacts.viewAll')
+      out.total = kept.length; break
     }
     case 'rep_owned': {
       const owned = await Contact.find({ owner: oid(user) }).select('_id').lean()

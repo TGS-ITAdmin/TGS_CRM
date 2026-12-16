@@ -9,7 +9,10 @@ import CampaignSelect, { CampaignChoiceHint } from '../components/CampaignSelect
 import { PickOne, SetCompanyDialog, TagDialog } from '../components/ContactBulkDialogs.jsx'
 import SavedViews from '../components/SavedViews.jsx'
 import { Channel, Confirm, Empty, Loading, Modal, Pager, StatusPill } from '../components/ui.jsx'
-import { fullName, relativeDate, num } from '../components/format.js'
+import { fullName, relativeDate, num, shortDate } from '../components/format.js'
+
+const SNOOZE_LENGTHS = [[1, '1 day'], [2, '2 days'], [3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '1 month']]
+const SNOOZE_NAME = Object.fromEntries(SNOOZE_LENGTHS)
 
 export default function Contacts() {
   const { statuses, statusMap, users, isAdmin, can, statusRoles, emailStatuses, dncStatuses } = useAuth()
@@ -28,6 +31,7 @@ export default function Contacts() {
     owner: params.get('owner') || '',
     campaign: params.get('campaign') || '',
     tag: params.get('tag') || '',
+    snoozed: params.get('snoozed') || '',
     page: Number(params.get('page')) || 1,
     sort: params.get('sort') || 'lastActivityAt',
     dir: params.get('dir') || 'desc',
@@ -122,7 +126,7 @@ export default function Contacts() {
         <SavedViews
           object="contact"
           activeViewId={params.get('view') || null}
-          currentFilters={{ q: query.q, status: query.status, owner: query.owner, campaign: query.campaign, tag: query.tag }}
+          currentFilters={{ q: query.q, status: query.status, owner: query.owner, campaign: query.campaign, tag: query.tag, snoozed: query.snoozed }}
           currentSort={query.sort} currentDir={query.dir}
           onApply={(view) => {
             const next = new URLSearchParams()
@@ -163,7 +167,14 @@ export default function Contacts() {
                   {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
               )}
-              {(query.q || query.status || query.campaign || query.owner || query.tag) && (
+              <select className="select" style={{ maxWidth: 170 }} value={query.snoozed} aria-label="Snoozed"
+                title="Contacts with an open task that is snoozed right now"
+                onChange={(e) => setQuery({ snoozed: e.target.value })}>
+                <option value="">Snoozed: any</option>
+                <option value="all">Snoozed: all lengths</option>
+                {SNOOZE_LENGTHS.map(([d, l]) => <option key={d} value={d}>Snoozed {l}</option>)}
+              </select>
+              {(query.q || query.status || query.campaign || query.owner || query.tag || query.snoozed) && (
                 <button className="btn btn-ghost btn-sm" onClick={() => setParams(new URLSearchParams())}>
                   Clear filters
                 </button>
@@ -274,6 +285,11 @@ export default function Contacts() {
                         )}
                         {contact.enrollments.length > 2 && (
                           <div className="small faint">+{contact.enrollments.length - 2} more</div>
+                        )}
+                        {contact.snooze && (
+                          <div className="small" style={{ color: 'var(--warn)' }} title={contact.snooze.reason || ''}>
+                            ⏸ Snoozed {SNOOZE_NAME[contact.snooze.days] || (contact.snooze.days ? `${contact.snooze.days} days` : '')} · until {shortDate(contact.snooze.until)}
+                          </div>
                         )}
                       </td>
                       <td>

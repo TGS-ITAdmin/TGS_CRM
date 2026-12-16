@@ -108,6 +108,17 @@ router.get('/', async (req, res) => {
     filter._id = { $in: ids }
   }
 
+  /* Snoozed: contacts with an open task that is still snoozed, optionally by
+     how long it was snoozed for (1, 2, 3, 7, 14 or 30 days). */
+  if (req.query.snoozed) {
+    const tf = { status: 'pending', snoozedUntil: { $gt: new Date() } }
+    const d = Number(req.query.snoozed)
+    if (d) tf.snoozedDays = d
+    const ids = (await Task.distinct('contact', tf)).map(String)
+    const keep = filter._id ? (filter._id.$in || []).map(String).filter((x) => ids.includes(x)) : ids
+    filter._id = { $in: keep }
+  }
+
   const sortField = ['createdAt', 'lastActivityAt', 'lastName', 'status'].includes(req.query.sort)
     ? req.query.sort
     : 'lastActivityAt'
@@ -146,6 +157,12 @@ router.get('/', async (req, res) => {
     byContact.set(String(e.contact), list)
   }
   for (const item of items) item.enrollments = byContact.get(String(item._id)) || []
+  // Open tasks still snoozed: how long and until when (shown on the row).
+  const snoozedTasks = await Task.find({ contact: { $in: items.map((i) => i._id) }, status: 'pending', snoozedUntil: { $gt: new Date() } })
+    .select('contact snoozedDays snoozedUntil snoozeReason').sort({ snoozedUntil: 1 }).lean()
+  const snoozeOf = new Map()
+  for (const t of snoozedTasks) if (!snoozeOf.has(String(t.contact))) snoozeOf.set(String(t.contact), { days: t.snoozedDays, until: t.snoozedUntil, reason: t.snoozeReason || '' })
+  for (const item of items) item.snooze = snoozeOf.get(String(item._id)) || null
   await customFields.decorate('contact', items)
 
   res.json({

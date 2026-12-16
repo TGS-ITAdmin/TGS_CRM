@@ -271,11 +271,11 @@ export default function WorkItem({ task, onDone, defaultOpen = false }) {
             )}
             {/* Snooze: push this task (not done yet) to a later day. Same choices as the follow-up reminder. */}
             <select className="select" disabled={busy} value="" aria-label="Snooze"
-              title="Not done yet? Move this task to a later day"
+              title="Not done yet? Move this task to a later day. Type the reason in Notes first; it goes on the timeline."
               style={{ width: 'auto', minWidth: 150 }}
               onChange={(e) => {
                 const opt = SNOOZE_OPTIONS.find((o) => o.days === Number(e.target.value))
-                if (opt) run(() => api.snoozeTask(task._id, opt.days), `Snoozed ${opt.label}`)
+                if (opt) run(() => api.snoozeTask(task._id, opt.days, notes), `Snoozed ${opt.label}${notes.trim() ? ' — reason saved to the timeline' : ''}`)
               }}>
               <option value="">Snooze…</option>
               {SNOOZE_OPTIONS.map((o) => <option key={o.days} value={o.days}>Snooze {o.label}</option>)}

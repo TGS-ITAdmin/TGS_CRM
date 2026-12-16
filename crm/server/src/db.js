@@ -570,6 +570,13 @@ const taskSchema = new Schema(
     completedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     // Manual reminders (callbacks) are not tied to a campaign stage.
     isManual: { type: Boolean, default: false },
+    // Last snooze: how long, until when, by whom and why (null = never snoozed
+    // since this was recorded).
+    snoozedDays: { type: Number, default: null },
+    snoozedAt: { type: Date, default: null },
+    snoozedUntil: { type: Date, default: null },
+    snoozedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    snoozeReason: { type: String, default: '' },
   },
   { timestamps: true }
 )
@@ -988,6 +995,7 @@ const ACTIVITY_TYPES = [
   'call_logged',
   'meeting_logged',
   'task_cancelled',
+  'task_snoozed',
   'unsubscribed',
   'dnc_added',
   'step_skipped',

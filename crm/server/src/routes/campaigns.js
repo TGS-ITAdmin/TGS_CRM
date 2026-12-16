@@ -3,6 +3,7 @@ const { Campaign, Enrollment, Contact, Task, OutboxMessage, User, CHANNELS } = r
 const { requireAuth, requirePermission, ownerScope, contactAccessScope } = require('../middleware/auth')
 const { canUseCampaign } = require('../lib/permissions')
 const { sanitizeBranches } = require('../lib/outcomes')
+const { markSnoozed, snoozeTitle } = require('../lib/snooze')
 const { enroll, advance, setStage, exitEnrollment, materializeStage, logActivity, skipStep } = require('../lib/engine')
 const { renderStage } = require('../lib/merge')
 
@@ -454,6 +455,7 @@ router.post('/enrollments/:id/stage', async (req, res) => {
       enrollment,
       stageIndex: req.body?.stageIndex,
       actorId: req.user._id,
+      reason: String(req.body?.reason || '').trim().slice(0, 2000),
     })
     res.json(result)
   } catch (err) {
@@ -486,15 +488,19 @@ router.post('/enrollments/:id/snooze', async (req, res) => {
   const contact = await Contact.findOne({ _id: enrollment.contact, ...ownerScope(req) })
   if (!contact) return res.status(403).json({ error: 'That contact is not yours' })
 
+  const reason = String(req.body?.reason || '').trim().slice(0, 2000)
   enrollment.dueAt = new Date(Date.now() + days * 86400000)
   await enrollment.save()
-  await Task.updateMany({ enrollment: enrollment._id, status: 'pending' }, { $set: { dueAt: enrollment.dueAt } })
+  await markSnoozed({ enrollment: enrollment._id, status: 'pending' }, { days, until: enrollment.dueAt, userId: req.user._id, reason })
   await logActivity({
     contact: contact._id,
-    type: 'note',
+    type: 'task_snoozed',
     user: req.user._id,
     campaign: enrollment.campaign,
-    title: `Snoozed ${days} day${days === 1 ? '' : 's'}`,
+    stageIndex: enrollment.currentStageIndex,
+    title: snoozeTitle(days, enrollment.dueAt, req.get('x-timezone') || undefined),
+    body: reason,
+    meta: { snoozeDays: days, until: enrollment.dueAt, enrollment: enrollment._id },
   })
   res.json({ ok: true, dueAt: enrollment.dueAt })
 })
