@@ -1885,6 +1885,8 @@ async function workList(items, extra = {}) {
       ...contactCells(m, w.contact),
       ...(extra.rowExtra ? extra.rowExtra(String(w._id)) : {}),
       item: isTask ? (w.title || 'Task') : `Email: ${w.subject || '(no subject)'}`,
+      workKind: isTask ? 'task' : 'email',
+      workId: idStr(w._id),
       channel: isTask ? (CH_NAME[w.channel] || w.channel || '') : 'Email',
       due: (extra.when && when) || w.dueAt || null,
       status: isTask ? (TASK_STATUS[w.status] || w.status) : (EMAIL_STATUS[w.status] || w.status),
@@ -2000,7 +2002,7 @@ router.get('/drill', async (req, res) => {
     }
     case 'rep_open': {
       const items = (await repOpenItems(req, campFilter)).filter((t) => t.user === user && (!key || key === 'total' || t.bucket === key))
-      out = await workList(items); break
+      out = await workList(items); out.bulkWork = req.can('contacts.viewAll'); break
     }
     case 'rep_worked': {
       const col = ['worked', 'done', 'skipped', 'snoozed', 'claimed'].includes(key) ? key : 'worked'
@@ -2111,7 +2113,7 @@ router.get('/drill', async (req, res) => {
       const contactIds = await visibleContactIds(req)
       const items = (await openWorkItems(req, contactIds, campFilter))
         .filter((w) => (card === 'all' ? OUTREACH.includes(w.channel) : w.channel === card) && (key === 'unclaimed' ? w.unclaimed : !key || w.bucket === key))
-      out = await workList(items); break
+      out = await workList(items); out.bulkWork = req.can('contacts.viewAll'); break
     }
     case 'ch_skipped': {
       const contactIds = await visibleContactIds(req)

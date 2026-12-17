@@ -199,6 +199,12 @@ export default function Contacts() {
                   <button className="btn btn-sm" onClick={() => setDialog('bulk-email')}>Email status</button>
                   <button className="btn btn-sm" onClick={() => setDialog('bulk-dnc')}>DNC status</button>
                   {can('contacts.viewAll') && <button className="btn btn-sm" onClick={() => setDialog('bulk-owner')}>Reassign</button>}
+                  {can('contacts.viewAll') && (
+                    <button className="btn btn-sm" onClick={() => setDialog('bulk-work')}
+                      title="Move these contacts' open tasks and emails to someone else, or back to the shared queue, without changing the owner">
+                      Hand over open work
+                    </button>
+                  )}
                   <button className="btn btn-sm" onClick={() => setDialog('tag')}>Tag</button>
                   <button className="btn btn-sm" onClick={() => setDialog('set-company')}>Set company</button>
                 </>
@@ -407,6 +413,19 @@ export default function Contacts() {
           onConfirm={(v) => bulk('owner', v, 'Reassigned')}
         />
       )}
+      {dialog === 'bulk-work' && (
+        <HandOverDialog count={selected.size} users={users} onClose={() => setDialog(null)}
+          onConfirm={async (action, userId) => {
+            try {
+              const res = await api.bulkWork({ action, contactIds: [...selected], userId })
+              toast.success(action === 'reassign'
+                ? `${res.moved} open item${res.moved === 1 ? '' : 's'} moved to ${res.to}. Owners unchanged.`
+                : `${res.moved} open item${res.moved === 1 ? '' : 's'} put back in the queue${res.skipped ? ` (${res.skipped} have no queue)` : ''}.${res.emptyQueues?.length ? ` Nobody active is in: ${res.emptyQueues.join(', ')}.` : ''}`)
+              setDialog(null)
+              load()
+            } catch (e) { toast.error(e.message) }
+          }} />
+      )}
       {dialog === 'set-company' && (
         <SetCompanyDialog
           count={selected.size}
@@ -468,6 +487,39 @@ function CampaignPicker({ title, campaigns, note, confirmLabel, danger, onConfir
           <CampaignChoiceHint campaign={chosen} />
         </>
       )}
+    </Modal>
+  )
+}
+
+/* Hand over the selected contacts' open tasks/emails without changing the owner. */
+function HandOverDialog({ count, users, onClose, onConfirm }) {
+  const [to, setTo] = useState('')
+  const [busy, setBusy] = useState(false)
+  const go = async (action) => { setBusy(true); await onConfirm(action, to); setBusy(false) }
+  return (
+    <Modal title={`Hand over open work — ${count} contact${count === 1 ? '' : 's'}`} onClose={onClose}
+      footer={(
+        <>
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn" disabled={busy} onClick={() => go('queue')}
+            title="Calls → cold caller queue, LinkedIn → LinkedIn lead gen queue, email → Email lead gen queue">
+            Put back in queue
+          </button>
+          <button className="btn btn-primary" disabled={busy || !to} onClick={() => go('reassign')}>Reassign tasks only</button>
+        </>
+      )}>
+      <p className="small" style={{ marginTop: 0 }}>
+        Moves the open tasks and unsent emails of these contacts. The contact owner stays the same; use
+        <strong> Reassign</strong> to change the owner as well. Done and sent work is never touched.
+      </p>
+      <div className="field">
+        <label className="label">Reassign to</label>
+        <select className="select" value={to} aria-label="Hand over to" onChange={(e) => setTo(e.target.value)}>
+          <option value="">Pick a person…</option>
+          {users.filter((u) => u.active !== false).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+        </select>
+        <div className="hint">Or click <strong>Put back in queue</strong> so anyone in that channel's role can claim them.</div>
+      </div>
     </Modal>
   )
 }

@@ -151,7 +151,7 @@ export default function MyDay({ counts }) {
           <div className="stat">
             <div className="stat-label">Done today</div>
             <div className="stat-value"><Num n={c.completedToday} drill={{ key: 'done' }} title="Done today" /></div>
-            <div className="stat-sub">tasks completed</div>
+            <div className="stat-sub">tasks and emails done</div>
           </div>
         </div>
         </DrillProvider>

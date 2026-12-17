@@ -88,19 +88,48 @@ export function DrillList({ title, sub, params: baseParams, timeZone, fetcher, o
   }, [JSON.stringify(params), reload]) // eslint-disable-line
   useEffect(() => { setPicked(new Set()) }, [JSON.stringify(params), reload]) // eslint-disable-line
 
-  const canPick = !!state.reassign
-  const pickable = canPick ? [...new Set((state.rows || []).slice(0, SHOW).map((r) => r.contactId).filter(Boolean))] : []
+  // Selecting rows: work items (open-work lists, managers) or contacts (Snoozed list).
+  const workMode = !!state.bulkWork
+  const canPick = workMode || !!state.reassign
+  const keyOf = (r) => (workMode ? (r.workId ? `${r.workKind}:${r.workId}` : null) : r.contactId || null)
+  const allKeys = canPick ? [...new Set((state.rows || []).map(keyOf).filter(Boolean))] : []
+  const pickable = canPick ? [...new Set((state.rows || []).slice(0, SHOW).map(keyOf).filter(Boolean))] : []
   const togglePick = (id) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
+  const [confirm, setConfirm] = useState(null) // { action, label }
+  const [busy, setBusy] = useState(false)
+  const pickedRows = (state.rows || []).filter((r) => { const k = keyOf(r); return k && picked.has(k) })
+  const pickedContacts = [...new Set(pickedRows.map((r) => r.contactId).filter(Boolean))]
+  const whoName = users.find((u) => String(u.id) === String(newOwner))?.name || 'the new person'
+
   async function reassign() {
     if (!newOwner || !picked.size) return
     try {
-      const res = await api.bulkContacts({ ids: [...picked], action: 'owner', value: newOwner })
-      const who = users.find((u) => String(u.id) === String(newOwner))?.name || 'the new owner'
-      toast.success(`${res.affected ?? picked.size} contact${picked.size === 1 ? '' : 's'} reassigned to ${who} (with their open tasks)`)
+      const ids = workMode ? pickedContacts : [...picked]
+      const res = await api.bulkContacts({ ids, action: 'owner', value: newOwner })
+      toast.success(`${res.affected ?? ids.length} contact${ids.length === 1 ? '' : 's'} reassigned to ${whoName} (with their open tasks)`)
       setNewOwner('')
       setReload((x) => x + 1)
     } catch (e) {
       toast.error(e.message)
+    }
+  }
+  async function runBulk(action) {
+    setBusy(true)
+    try {
+      if (action === 'contacts') { await reassign(); return }
+      const items = [...picked].map((k) => { const [kind, id] = k.split(':'); return { kind, id } })
+      const res = await api.bulkWork({ action, items, userId: action === 'reassign' ? newOwner : undefined })
+      if (action === 'reassign') toast.success(`${res.moved} open item${res.moved === 1 ? '' : 's'} moved to ${res.to}. Contact owners unchanged.`)
+      else {
+        const empty = res.emptyQueues?.length ? ` Nobody active is in: ${res.emptyQueues.join(', ')}.` : ''
+        toast.success(`${res.moved} item${res.moved === 1 ? '' : 's'} put back in the queue${res.skipped ? ` (${res.skipped} have no queue and were left as they are)` : ''}.${empty}`)
+      }
+      setNewOwner('')
+      setReload((x) => x + 1)
+    } catch (e) {
+      toast.error(e.message)
+    } finally {
+      setBusy(false); setConfirm(null)
     }
   }
 
@@ -132,7 +161,7 @@ export function DrillList({ title, sub, params: baseParams, timeZone, fetcher, o
                   {SNOOZE_LENGTHS.map(([d, l]) => <option key={d} value={d}>Snoozed for {l}</option>)}
                 </select>
               )}
-              {canPick && pickable.length > 0 && (
+              {canPick && pickable.length > 0 && !workMode && (
                 <>
                   <div className="spacer" />
                   <span className="small">{picked.size} selected</span>
@@ -147,6 +176,43 @@ export function DrillList({ title, sub, params: baseParams, timeZone, fetcher, o
                   </button>
                 </>
               )}
+              {workMode && pickable.length > 0 && (
+                <>
+                  <span className="small"><strong>{picked.size}</strong> selected</span>
+                  {allKeys.length > pickable.length || picked.size < allKeys.length ? (
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setPicked(new Set(allKeys))}>Select all {allKeys.length}</button>
+                  ) : null}
+                  {picked.size > 0 && <button type="button" className="btn btn-sm btn-ghost" onClick={() => setPicked(new Set())}>Clear</button>}
+                  <div className="spacer" />
+                  <select className="select" style={{ width: 'auto' }} aria-label="Hand over to" value={newOwner}
+                    onChange={(e) => setNewOwner(e.target.value)}>
+                    <option value="">Hand over to…</option>
+                    {users.filter((u) => u.active !== false).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                  <button type="button" className="btn btn-sm" disabled={!picked.size || !newOwner || busy}
+                    title="Only the selected tasks/emails move. The contact owner stays the same."
+                    onClick={() => setConfirm({ action: 'reassign', label: `Move ${picked.size} open item${picked.size === 1 ? '' : 's'} to ${whoName}? Contact owners stay the same.` })}>
+                    Reassign tasks only
+                  </button>
+                  <button type="button" className="btn btn-sm" disabled={!picked.size || !newOwner || busy}
+                    title="The new person becomes the owner of these contacts, and all their open work moves too."
+                    onClick={() => setConfirm({ action: 'contacts', label: `Make ${whoName} the owner of ${pickedContacts.length} contact${pickedContacts.length === 1 ? '' : 's'}, with all their open work?` })}>
+                    Reassign contacts + open work
+                  </button>
+                  <button type="button" className="btn btn-sm" disabled={!picked.size || busy}
+                    title="Unassign them and put them back in the shared queue for their channel (calls → cold caller queue, LinkedIn → LinkedIn lead gen, email → Email lead gen)."
+                    onClick={() => setConfirm({ action: 'queue', label: `Put ${picked.size} open item${picked.size === 1 ? '' : 's'} back in the shared queue for their channel?` })}>
+                    Put back in queue
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {confirm && (
+            <div className="banner banner-info" style={{ alignItems: 'center', marginBottom: 8 }}>
+              <div style={{ flex: 1 }}>{confirm.label}</div>
+              <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => runBulk(confirm.action)}>{busy ? 'Working…' : 'Confirm'}</button>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
             </div>
           )}
           <div className="row" style={{ alignItems: 'center', marginBottom: 8, gap: 8 }}>
@@ -178,8 +244,8 @@ export function DrillList({ title, sub, params: baseParams, timeZone, fetcher, o
                     <tr key={i}>
                       {canPick && (
                         <td className="checkcol">
-                          {r.contactId && <input type="checkbox" className="checkbox" aria-label={`Select ${r.contact}`}
-                            checked={picked.has(r.contactId)} onChange={() => togglePick(r.contactId)} />}
+                          {keyOf(r) && <input type="checkbox" className="checkbox" aria-label={`Select ${r.contact}`}
+                            checked={picked.has(keyOf(r))} onChange={() => togglePick(keyOf(r))} />}
                         </td>
                       )}
                       {state.columns.map((c) => {

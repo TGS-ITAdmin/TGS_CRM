@@ -65,7 +65,11 @@ router.get('/my-day', async (req, res) => {
       Task.countDocuments(overdueFilter),
       Task.countDocuments(todayFilter),
       OutboxMessage.countDocuments({ ...scope, ...live, status: 'queued' }),
-      Task.countDocuments({ ...scope, status: 'done', completedAt: { $gte: dayStart } }),
+      // Done today = tasks completed + emails marked sent (same as /counts and its list).
+      Promise.all([
+        Task.countDocuments({ ...scope, status: 'done', completedAt: { $gte: dayStart } }),
+        OutboxMessage.countDocuments({ sentBy: req.user._id, status: 'sent', sentAt: { $gte: dayStart } }),
+      ]).then(([t, e]) => t + e),
       // Quotes stuck behind an approval are blocked work, so they belong in
       // the same badge count as everything else waiting on someone.
       req.can('quotes.approve')
@@ -847,6 +851,58 @@ async function release(Model, req, res, openStatus) {
   if (!doc) return res.status(404).json({ error: 'Only shared-queue work you claimed can be put back' })
   res.json({ ok: true })
 }
+/* ---- Bulk hand-over (managers): move open work to someone else, or back to
+ * the shared queue for its channel. Works on selected tasks/emails, or on all
+ * open work of selected contacts. Done/sent work is never touched. */
+const QUEUE_ROLE = { call: 'coldcaller', linkedin: 'linkedin_lead_gen', email: 'email_lead_gen', scrape: 'lead_scraper' }
+router.post('/bulk', async (req, res) => {
+  if (!req.can('contacts.viewAll')) return res.status(403).json({ error: 'Only managers can hand over work in bulk', permission: 'contacts.viewAll' })
+  const { action, userId } = req.body || {}
+  if (!['reassign', 'queue'].includes(action)) return res.status(400).json({ error: 'Unknown action' })
+  const items = Array.isArray(req.body?.items) ? req.body.items : []
+  const contactIds = Array.isArray(req.body?.contactIds) ? req.body.contactIds : []
+  if (items.length + contactIds.length > 5000) return res.status(400).json({ error: 'Select at most 5,000 at a time' })
+  const taskIds = items.filter((i) => i?.kind === 'task').map((i) => i.id)
+  const emailIds = items.filter((i) => i?.kind === 'email').map((i) => i.id)
+  const tOr = [taskIds.length && { _id: { $in: taskIds } }, contactIds.length && { contact: { $in: contactIds } }].filter(Boolean)
+  const eOr = [emailIds.length && { _id: { $in: emailIds } }, contactIds.length && { contact: { $in: contactIds } }].filter(Boolean)
+  if (!tOr.length && !eOr.length) return res.status(400).json({ error: 'Nothing selected' })
+  const [tasks, emails] = await Promise.all([
+    tOr.length ? Task.find({ $or: tOr, status: 'pending' }).select('channel assignedTo assignRole').lean() : [],
+    eOr.length ? OutboxMessage.find({ $or: eOr, status: { $in: ['queued', 'failed'] } }).select('assignedTo assignRole').lean() : [],
+  ])
+
+  if (action === 'reassign') {
+    const to = await User.findOne({ _id: userId, active: { $ne: false } }).select('name').lean()
+    if (!to) return res.status(400).json({ error: 'Pick an active person to reassign to' })
+    const set = { assignedTo: to._id, claimedAt: new Date() }
+    await Task.updateMany({ _id: { $in: tasks.map((t) => t._id) } }, { $set: set })
+    await OutboxMessage.updateMany({ _id: { $in: emails.map((e) => e._id) } }, { $set: set })
+    return res.json({ ok: true, moved: tasks.length + emails.length, tasks: tasks.length, emails: emails.length, to: to.name })
+  }
+
+  // Back to the queue: the step's own queue, or the channel's role queue.
+  const byRole = new Map()
+  let skipped = 0
+  const add = (Model, doc, role) => {
+    if (!role) { skipped++; return }
+    const k = `${Model.modelName}|${role}`
+    if (!byRole.has(k)) byRole.set(k, { Model, role, ids: [] })
+    byRole.get(k).ids.push(doc._id)
+  }
+  for (const t of tasks) add(Task, t, t.assignRole || QUEUE_ROLE[t.channel])
+  for (const e of emails) add(OutboxMessage, e, e.assignRole || QUEUE_ROLE.email)
+  let moved = 0
+  for (const { Model, role, ids } of byRole.values()) {
+    const r = await Model.updateMany({ _id: { $in: ids } }, { $set: { assignedTo: null, assignRole: role, claimedAt: null } })
+    moved += r.modifiedCount ?? r.nModified ?? ids.length
+  }
+  // Warn about queues nobody active can see.
+  const roles = [...new Set([...byRole.values()].map((g) => g.role))]
+  const staffed = new Set(await User.distinct('role', { role: { $in: roles }, active: { $ne: false } }))
+  res.json({ ok: true, moved, skipped, queues: roles, emptyQueues: roles.filter((r) => !staffed.has(r)) })
+})
+
 router.post('/tasks/:id/claim', (req, res) => claim(Task, req, res, 'pending'))
 router.post('/tasks/:id/release', (req, res) => release(Task, req, res, 'pending'))
 router.post('/outbox/:id/claim', (req, res) => claim(OutboxMessage, req, res, 'queued'))

@@ -202,6 +202,7 @@ export const api = {
   waitingReplies: () => request('GET', '/api/work/waiting-replies'),
   noReplyYet: (enrollmentId) => request('POST', `/api/work/waiting-replies/${enrollmentId}/checked`, {}),
   bulkContacts: (body) => request('POST', '/api/contacts/bulk', body),
+  bulkWork: (body) => request('POST', '/api/work/bulk', body),
   importPreview: (formData) => request('POST', '/api/contacts/import/preview', formData),
   importCommit: (formData) => request('POST', '/api/contacts/import', formData),
 
